@@ -366,8 +366,13 @@ Processos que gravam a tabela sem passar pela biblioteca são detectados pela **
 | incluiu uma linha com o id de um registro **excluído** | `es-row-id-reused` (interno: o id foi reutilizado por outra entidade) |
 
 Esses eventos saem com `source = legacy` e autor `legacy-system`. Limites: alterações dentro do mesmo intervalo
-viram uma só, a hora é a da detecção, e não há motivo. Para volume grande ou necessidade de cada alteração, a captura
-pode ser trocada pelo **Google Datastream** (v2) sem mudar os eventos.
+viram uma só, a hora é a da detecção, e não há motivo.
+
+**Cada alteração física do legado, com a hora real (Google Datastream): fora da biblioteca.** Se o negócio precisar
+desse detalhe, ele vem de um processo à parte, **Cloud SQL → Datastream → BigQuery**, com views de versões, comparação
+e exclusões, mantido por quem cuida dos dados no GCP. A biblioteca não depende do Google e continua com o histórico
+de intenção (`RecordAsync`) e a reconciliação. Nenhuma captura pelo binlog traz **quem** nem **por quê** do legado:
+para isso, o legado precisa passar pelo sistema. Veja o [ADR-0006](adr/0006-datastream-fora-da-biblioteca.md).
 
 **Como a reconciliação roda** ([ADR-0005](adr/0005-reconciliacao-passada-completa.md)):
 

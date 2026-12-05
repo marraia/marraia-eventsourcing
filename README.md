@@ -31,7 +31,7 @@ es.UseMarraiaMySql()
   .UseSeparateMySqlEventLog(eventStoreConnectionString)   // opcional: sem esta linha, tudo no mesmo banco
 ```
 
-📖 **[Como usar cada modo](docs/como-usar.md)** ([HTML](docs/como-usar.html)) · **[ADR-0001](docs/adr/0001-dois-modos-sobre-o-mesmo-nucleo.md)** · **[ADR-0002](docs/adr/0002-eventos-no-mesmo-banco-ou-em-outro.md)** · **[ADR-0003](docs/adr/0003-exclusao-restauracao-e-id-reutilizado.md)** · **[ADR-0004](docs/adr/0004-schema-por-papel-do-banco.md)** · **[ADR-0005](docs/adr/0005-reconciliacao-passada-completa.md)**
+📖 **[Como usar cada modo](docs/como-usar.md)** ([HTML](docs/como-usar.html)) · **[ADR-0001](docs/adr/0001-dois-modos-sobre-o-mesmo-nucleo.md)** · **[ADR-0002](docs/adr/0002-eventos-no-mesmo-banco-ou-em-outro.md)** · **[ADR-0003](docs/adr/0003-exclusao-restauracao-e-id-reutilizado.md)** · **[ADR-0004](docs/adr/0004-schema-por-papel-do-banco.md)** · **[ADR-0005](docs/adr/0005-reconciliacao-passada-completa.md)** · **[ADR-0006](docs/adr/0006-datastream-fora-da-biblioteca.md)**
 
 ## Pacotes (planejados)
 
@@ -54,7 +54,7 @@ Postgres (com ponte para `Marraia.Postgres`) na v1; Mongo (com ponte para `Marra
 | **Fase 0** ✅ | repositório, CI, versões centralizadas, formato JSON congelado (testes golden), schema MySQL versionado e pronto para particionamento |
 | **MVP** (em andamento) | ✅ estilo B + ponte `Marraia.MySql`, histórico/diff/auditoria, reconciliação, carga inicial; ✅ eventos em outro banco MySQL (outbox, antecipado da v1); falta: modo Event Sourcing, estilo A. Escopo completo: MySQL: os dois modos, estilo B (`RecordAsync`) com ponte `Marraia.MySql`, histórico/diff/auditoria, reconciliação, carga inicial, script para GMUD; a POC passa a usar a biblioteca |
 | **v1** | histórico em Postgres/Mongo (outbox), projeções em segundo plano, Postgres, dados pessoais (crypto-shredding), RabbitMQ, NuGet |
-| **v2** | Mongo, Google Datastream, Pub/Sub, arquivamento |
+| **v2** | Mongo, Pub/Sub, arquivamento (Google Datastream fica fora da biblioteca: [ADR-0006](docs/adr/0006-datastream-fora-da-biblioteca.md)) |
 
 ## Desenvolvimento
 

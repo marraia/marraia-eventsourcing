@@ -62,9 +62,9 @@ grandeza: meça no ambiente real antes de escolher o intervalo.
 - **Escolha do intervalo por tabela** (`DetectExternalChanges(every: ...)`): o intervalo deve ser bem maior que a
   duração da passada. Tabelas grandes: de minutos a horas; a verificação em cada comando (`SyncAsync`) continua
   impedindo que o sistema sobrescreva uma mudança do legado sem registrá-la.
-- Para tabelas muito grandes ou com muita escrita do legado, o caminho é a **captura pelo binlog (Google Datastream)**,
-  que elimina a varredura. O desenho dela ainda está em aberto (a definir com o arquiteto); a reconciliação passaria a
-  ser a rede de segurança.
+- A captura pelo binlog (Google Datastream) eliminaria a varredura, mas foi decidido mantê-la **fora da biblioteca**
+  ([ADR-0006](0006-datastream-fora-da-biblioteca.md)): o detalhe físico do legado vai para o BigQuery, e a
+  reconciliação continua sendo a captura da biblioteca. Para reduzir o custo da varredura, ver os próximos passos abaixo.
 - `DetectExternalChanges(every, batchSize)`: `batchSize` passou a significar **linhas lidas por consulta** (padrão
   5.000), não mais "mudanças por ciclo".
 
