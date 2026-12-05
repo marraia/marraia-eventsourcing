@@ -10,6 +10,8 @@ public sealed class MySqlContainerFixture : IAsyncLifetime
         .WithDatabase("es_tests")
         .WithUsername("es")
         .WithPassword("es")
+        // Cada teste usa um banco próprio, e cada banco tem o seu pool de conexões: o padrão (151) não basta.
+        .WithCommand("--max-connections=2000")
         .Build();
 
     public async Task InitializeAsync() => await _container.StartAsync();

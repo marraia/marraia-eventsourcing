@@ -341,6 +341,24 @@ await invoices.CreateAsync(Invoice.Issue(Guid.NewGuid(), customerId, 150.00m), c
 <li><strong>Colunas não mapeadas</strong> (como <code>cost_center</code>) não entram no histórico de campos, mas são preservadas na cópia da linha e voltam ao restaurar.</li>
 <li>No startup, a biblioteca valida a tabela (colunas, tipos, chave) <strong>sem alterar nada</strong>. Coluna <code>NOT NULL</code> não mapeada e sem default derruba o startup, porque a restauração não conseguiria recriar a linha; resolva com <code>.DefaultFor("coluna", valor)</code>.</li>
 </ul>
+<h4>Várias tabelas</h4>
+<p>Cada tabela ganha o seu <code>AddEventJournal</code>, com o seu tipo de estado, as suas colunas e os seus eventos. Todas usam as mesmas tabelas <code>es_*</code>, separadas pela coluna <code>stream_type</code> (o nome que você dá a cada uma):</p>
+<pre><code>services.AddEventSourcing(es =&gt; es
+    .UseMarraiaMySql()
+    .AddEventTypesFromAssemblyContaining&lt;PaymentRegistered&gt;()
+    .AddEventJournal&lt;PaymentState, Guid&gt;("payment", j =&gt; j            // PK GUID
+        .Table("payments", t =&gt; t.Key(x =&gt; x.PaymentId, "payment_id") /* ... */)
+        .PartitionBy(x =&gt; x.CustomerId))
+    .AddEventJournal&lt;InvoiceState, long&gt;("invoice", j =&gt; j            // PK BIGINT AUTO_INCREMENT
+        .Table("invoices", t =&gt; t.Key(x =&gt; x.InvoiceId, "invoice_id") /* ... */)
+        .PartitionBy(x =&gt; x.CustomerId)));</code></pre>
+<ul>
+<li>No código, cada tabela tem o seu <code>IEventJournal&lt;TState, TKey&gt;</code> e o seu <code>IEventHistory&lt;TState, TKey&gt;</code>.</li>
+<li><strong>Uma transação pode registrar eventos de várias tabelas</strong> (ex.: emitir a fatura e alterar o pagamento), e todos são confirmados juntos.</li>
+<li><strong>Chave AUTO_INCREMENT:</strong> grave a linha, leia o id (<code>LAST_INSERT_ID()</code> ou o retorno do seu repositório) e chame <code>RecordAsync(id, ...)</code> na mesma transação. Ao restaurar, a linha volta com o mesmo id, e o contador não reaproveita o id.</li>
+<li>Carga inicial, reconciliação com o legado, outbox e escolha de banco valem para todas as tabelas.</li>
+<li><strong>Não podem se repetir entre journals</strong>: o nome (stream type), a tabela e o tipo de estado. A configuração recusa na hora. O nome fica gravado em todos os eventos: <strong>nunca mude depois de gravar</strong>.</li>
+</ul>
 <h3>3.3 Estilo B: o seu repositório + <code>RecordAsync</code> (recomendado para sistemas existentes)</h3>
 <p>O sistema continua gravando a tabela como sempre. A única mudança é <strong>registrar o evento dentro da mesma transação</strong>.</p>
 <pre><code>public sealed class AmendPaymentHandler(

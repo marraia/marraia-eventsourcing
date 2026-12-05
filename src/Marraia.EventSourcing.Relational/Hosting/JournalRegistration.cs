@@ -10,6 +10,8 @@ namespace Marraia.EventSourcing.Relational.Hosting;
 internal interface IJournalRegistration
 {
     string StreamType { get; }
+    string Table { get; }
+    Type StateType { get; }
     TimeSpan? ReconcileEvery { get; }
     bool ImportBaselineOnStartup { get; }
     Task ValidateTableAsync(ISqlDialect dialect, TableInfoCache cache, DbConnection connection, CancellationToken ct);
@@ -19,6 +21,8 @@ internal interface IJournalRegistration
 internal sealed class JournalRegistration<TState, TKey>(JournalDefinition<TState, TKey> definition) : IJournalRegistration where TKey : notnull
 {
     public string StreamType => definition.StreamType;
+    public string Table => definition.Table;
+    public Type StateType => typeof(TState);
     public TimeSpan? ReconcileEvery => definition.ReconcileEvery;
     public bool ImportBaselineOnStartup => definition.ImportBaselineOnStartup;
 

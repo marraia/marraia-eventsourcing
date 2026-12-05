@@ -258,6 +258,33 @@ es.AddEventJournal<PaymentState, Guid>("payment", j => j
 - No startup, a biblioteca valida a tabela (colunas, tipos, chave) **sem alterar nada**. Coluna `NOT NULL` não mapeada e sem
   default derruba o startup, porque a restauração não conseguiria recriar a linha; resolva com `.DefaultFor("coluna", valor)`.
 
+#### Várias tabelas
+
+Cada tabela ganha o seu `AddEventJournal`, com o seu tipo de estado, as suas colunas e os seus eventos. Todas usam as
+mesmas tabelas `es_*`, separadas pela coluna `stream_type` (o nome que você dá a cada uma):
+
+```csharp
+services.AddEventSourcing(es => es
+    .UseMarraiaMySql()
+    .AddEventTypesFromAssemblyContaining<PaymentRegistered>()
+    .AddEventJournal<PaymentState, Guid>("payment", j => j            // PK GUID
+        .Table("payments", t => t.Key(x => x.PaymentId, "payment_id") /* ... */)
+        .PartitionBy(x => x.CustomerId))
+    .AddEventJournal<InvoiceState, long>("invoice", j => j            // PK BIGINT AUTO_INCREMENT
+        .Table("invoices", t => t.Key(x => x.InvoiceId, "invoice_id") /* ... */)
+        .PartitionBy(x => x.CustomerId)));
+```
+
+- No código, cada tabela tem o seu `IEventJournal<TState, TKey>` e o seu `IEventHistory<TState, TKey>`.
+- **Uma transação pode registrar eventos de várias tabelas** (ex.: emitir a fatura e alterar o pagamento), e todos
+  são confirmados juntos.
+- **Chave AUTO_INCREMENT:** grave a linha, leia o id (`LAST_INSERT_ID()` ou o retorno do seu repositório) e chame
+  `RecordAsync(id, ...)` na mesma transação. Ao restaurar, a linha volta com o mesmo id, e o contador não reaproveita
+  o id.
+- Carga inicial, reconciliação com o legado, outbox e escolha de banco valem para todas as tabelas.
+- **Não podem se repetir entre journals**: o nome (stream type), a tabela e o tipo de estado. A configuração recusa na
+  hora. O nome fica gravado em todos os eventos: **nunca mude depois de gravar**.
+
 ### 3.3 Estilo B: o seu repositório + `RecordAsync` (recomendado para sistemas existentes)
 
 O sistema continua gravando a tabela como sempre. A única mudança é **registrar o evento dentro da mesma transação**.

@@ -35,6 +35,7 @@ public static class RelationalEventSourcingExtensions
         definition.Validate();
 
         var s = builder.Services;
+        EnsureNotRegistered(s, definition.StreamType, definition.Table, typeof(TState));
         AddRelationalCore(s);
         s.AddSingleton(definition);
         s.AddSingleton<IJournalRegistration>(new JournalRegistration<TState, TKey>(definition));
@@ -43,6 +44,24 @@ public static class RelationalEventSourcingExtensions
         s.TryAddScoped<IEventHistory<TState, TKey>, RelationalEventHistory<TState, TKey>>();
         s.AddScoped<IExternalChangeCapture, RelationalExternalChangeCapture<TState, TKey>>();
         return builder;
+    }
+
+    /// <summary>
+    /// Cada tabela tem o seu journal: nome (stream type), tabela e tipo do estado não podem se repetir. O journal e o
+    /// histórico são resolvidos pelo tipo do estado, e o nome fica gravado em todos os eventos.
+    /// </summary>
+    private static void EnsureNotRegistered(IServiceCollection services, string streamType, string table, Type stateType)
+    {
+        foreach (var other in services.Where(d => d.ServiceType == typeof(IJournalRegistration))
+                     .Select(d => d.ImplementationInstance).OfType<IJournalRegistration>())
+        {
+            if (string.Equals(other.StreamType, streamType, StringComparison.Ordinal))
+                throw new EventSourcingUsageException($"Já existe um journal com o nome '{streamType}' (tabela '{other.Table}'). Cada tabela precisa de um nome próprio.");
+            if (string.Equals(other.Table, table, StringComparison.OrdinalIgnoreCase))
+                throw new EventSourcingUsageException($"A tabela '{table}' já está mapeada no journal '{other.StreamType}'. Mapeie cada tabela uma única vez.");
+            if (other.StateType == stateType)
+                throw new EventSourcingUsageException($"O tipo {stateType.Name} já é o estado do journal '{other.StreamType}'. Use um tipo de estado por tabela (o journal e o histórico são resolvidos por ele).");
+        }
     }
 
     /// <summary>Opções relacionais (schema no startup, espera pelo banco).</summary>
