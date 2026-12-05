@@ -33,8 +33,8 @@ public sealed class JournalDefinition<TState, TKey> where TKey : notnull
     public DeleteMode DeleteMode { get; internal set; } = DeleteMode.Physical;
     /// <summary>Intervalo da reconciliação; <c>null</c> = desligada.</summary>
     public TimeSpan? ReconcileEvery { get; internal set; }
-    /// <summary>Linhas por ciclo de reconciliação/carga.</summary>
-    public int BatchSize { get; internal set; } = 500;
+    /// <summary>Linhas lidas por consulta na reconciliação e na carga inicial (a passada completa é feita no mesmo ciclo).</summary>
+    public int BatchSize { get; internal set; } = 5000;
     /// <summary>Faz a carga inicial no startup, se ainda não foi feita.</summary>
     public bool ImportBaselineOnStartup { get; internal set; }
 
@@ -87,7 +87,7 @@ public sealed class EventJournalBuilder<TState, TKey> where TKey : notnull
     }
 
     /// <summary>Liga a reconciliação: detecta mudanças feitas direto no banco a cada <paramref name="every"/>.</summary>
-    public EventJournalBuilder<TState, TKey> DetectExternalChanges(TimeSpan every, int batchSize = 500)
+    public EventJournalBuilder<TState, TKey> DetectExternalChanges(TimeSpan every, int batchSize = 5000)
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(every, TimeSpan.Zero);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(batchSize);

@@ -136,7 +136,10 @@ internal sealed partial class EventStoreStartup(
     private static partial void LogBaseline(ILogger logger, string streamType, int recorded, int failed);
 }
 
-/// <summary>Roda a reconciliação de cada entidade com <c>DetectExternalChanges</c> no intervalo configurado.</summary>
+/// <summary>
+/// Roda a reconciliação de cada entidade com <c>DetectExternalChanges</c> no intervalo configurado. As tabelas que
+/// vencem no mesmo ciclo rodam em paralelo (cada uma na sua conexão): uma tabela grande não atrasa as outras.
+/// </summary>
 internal sealed partial class ExternalChangeWorker(
     IServiceScopeFactory scopes,
     IEnumerable<IJournalRegistration> journals,
@@ -154,23 +157,28 @@ internal sealed partial class ExternalChangeWorker(
 
         do
         {
-            foreach (var journal in active.Where(j => time.GetUtcNow() >= next[j.StreamType]))
-            {
+            var due = active.Where(j => time.GetUtcNow() >= next[j.StreamType]).ToList();
+            await Task.WhenAll(due.Select(journal => ReconcileAsync(journal, stoppingToken))).ConfigureAwait(false);
+            // O próximo ciclo conta a partir do fim da passada: uma passada longa não emenda na seguinte.
+            foreach (var journal in due)
                 next[journal.StreamType] = time.GetUtcNow() + journal.ReconcileEvery!.Value;
-                try
-                {
-                    await using var scope = scopes.CreateAsyncScope();
-                    var result = await journal.Capture(scope.ServiceProvider).ReconcileAsync(stoppingToken).ConfigureAwait(false);
-                    if (result.Recorded > 0 || result.Failed > 0)
-                        LogResult(logger, journal.StreamType, result.Recorded, result.Failed);
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    LogError(logger, ex, journal.StreamType);
-                }
-            }
         }
         while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false));
+    }
+
+    private async Task ReconcileAsync(IJournalRegistration journal, CancellationToken ct)
+    {
+        try
+        {
+            await using var scope = scopes.CreateAsyncScope();
+            var result = await journal.Capture(scope.ServiceProvider).ReconcileAsync(ct).ConfigureAwait(false);
+            if (result.Recorded > 0 || result.Failed > 0)
+                LogResult(logger, journal.StreamType, result.Recorded, result.Failed);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            LogError(logger, ex, journal.StreamType);
+        }
     }
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Reconciliação de {StreamType}: {Recorded} mudanças externas registradas, {Failed} falhas.")]

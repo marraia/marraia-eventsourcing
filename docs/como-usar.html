@@ -417,6 +417,15 @@ await payments.UpdateAsync(id, p =&gt; p.Amend(details, reason), ExpectedVersion
 <tr><td>incluiu uma linha com o id de um registro <strong>excluído</strong></td><td><code>es-row-id-reused</code> (interno: o id foi reutilizado por outra entidade)</td></tr>
 </table>
 <p>Esses eventos saem com <code>source = legacy</code> e autor <code>legacy-system</code>. Limites: alterações dentro do mesmo intervalo viram uma só, a hora é a da detecção, e não há motivo. Para volume grande ou necessidade de cada alteração, a captura pode ser trocada pelo <strong>Google Datastream</strong> (v2) sem mudar os eventos.</p>
+<p><strong>Como a reconciliação roda</strong> (<a href="adr/0005-reconciliacao-passada-completa.md">ADR-0005</a>):</p>
+<ul>
+<li><strong>Passada completa a cada ciclo:</strong> a tabela inteira é verificada e todas as mudanças são registradas no mesmo ciclo, lendo em blocos pela chave (<code>batchSize</code>, padrão 5.000 linhas por consulta). A comparação é feita no banco, usando índice, inclusive com chave numérica.</li>
+<li><strong>Uma instância por vez, por tabela</strong> (trava no banco): réplicas da aplicação não repetem a mesma varredura.</li>
+<li><strong>Gravação em lotes</strong> de 100 linhas por transação, em até 4 conexões; <strong>tabelas em paralelo</strong> no mesmo ciclo.</li>
+<li><strong>Custo de referência</strong> (MySQL 8.4 no Docker Desktop): 1 milhão de linhas ≈ 14 s por passada sem mudanças; 12 mil mudanças registradas em ≈ 1 minuto. Escolha o intervalo de cada tabela bem acima da duração da passada:</li>
+</ul>
+<pre><code>.DetectExternalChanges(every: TimeSpan.FromMinutes(1))          // tabela pequena
+.DetectExternalChanges(every: TimeSpan.FromHours(1))            // tabela de milhões de linhas</code></pre>
 <p><strong>Id reutilizado não é restauração.</strong> Se uma linha aparece com o id de um registro excluído (TRUNCATE, backup restaurado, contador <code>AUTO_INCREMENT</code> reposto), é <strong>outra entidade</strong>. A biblioteca abre um <strong>novo ciclo de vida</strong> no mesmo histórico: o registro novo é comparado com o vazio, não com o excluído. A aplicação faz o mesmo ao chamar <code>RecordAsync</code> com um evento <code>Kind = Created</code> num id excluído. Para trazer de volta a <strong>mesma</strong> entidade, use <code>Kind = Restored</code> ou <code>RestoreRowAsync</code>.</p>
 <p><strong>Recarga em massa com ids novos</strong> (apagar tudo e reinserir) gera outro registro e outro histórico, de propósito. A recomendação é o processo virar upsert. Na v1 virá uma chave de negócio opcional para <strong>ligar</strong> os históricos. Veja o <a href="adr/0003-exclusao-restauracao-e-id-reutilizado.md">ADR-0003</a>.</p>
 <h3>3.6 Carga inicial</h3>

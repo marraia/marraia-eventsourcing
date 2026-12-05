@@ -8,6 +8,7 @@ namespace Marraia.EventSourcing.MySql;
 /// <summary>Dialeto MySQL 8.0+. Só usa ADO.NET: funciona com MySqlConnector e com MySql.Data.</summary>
 public sealed class MySqlDialect : ISqlDialect
 {
+    private static readonly HashSet<string> IntegerTypes = new(StringComparer.OrdinalIgnoreCase) { "tinyint", "smallint", "mediumint", "int", "integer", "bigint" };
     private static readonly HashSet<string> CharacterTypes = new(StringComparer.OrdinalIgnoreCase) { "char", "varchar", "text", "tinytext", "mediumtext", "longtext", "enum", "set" };
     private static readonly HashSet<string> BinaryTypes = new(StringComparer.OrdinalIgnoreCase) { "binary", "varbinary", "blob", "tinyblob", "mediumblob", "longblob" };
 
@@ -31,9 +32,21 @@ public sealed class MySqlDialect : ISqlDialect
     {
         ArgumentNullException.ThrowIfNull(key);
         var column = $"{tableAlias}.{Quote(key.Name)}";
-        return CharacterTypes.Contains(key.DataType) && key.CharacterSet is not null && key.Collation is not null
-            ? $"{column} = CONVERT({streamIdExpression} USING {key.CharacterSet}) COLLATE {key.Collation}"
-            : $"{column} = {streamIdExpression}";
+        if (CharacterTypes.Contains(key.DataType) && key.CharacterSet is not null && key.Collation is not null)
+            return $"{column} = CONVERT({streamIdExpression} USING {key.CharacterSet}) COLLATE {key.Collation}";
+        // Número comparado com texto: o MySQL compara como ponto flutuante e não usa o índice. Converte o texto.
+        if (IntegerTypes.Contains(key.DataType))
+            return $"{column} = CAST({streamIdExpression} AS SIGNED)";
+        return $"{column} = {streamIdExpression}";
+    }
+
+    /// <inheritdoc />
+    public string KeyAsStreamId(string tableAlias, TableColumn key, bool lowerCase)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        var column = $"{tableAlias}.{Quote(key.Name)}";
+        var text = CharacterTypes.Contains(key.DataType) ? $"CONVERT({column} USING utf8mb4)" : $"CAST({column} AS CHAR CHARACTER SET utf8mb4)";
+        return $"{(lowerCase ? $"LOWER({text})" : text)} COLLATE utf8mb4_bin";   // a collation de es_streams.stream_id
     }
 
     /// <inheritdoc />

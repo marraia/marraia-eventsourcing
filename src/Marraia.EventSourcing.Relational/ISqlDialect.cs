@@ -12,8 +12,17 @@ public interface ISqlDialect
     /// <summary>Expressão SQL da impressão digital da linha (só colunas mapeadas, calculada pelo banco).</summary>
     string RowHash(string tableAlias, IReadOnlyList<string> columns);
 
-    /// <summary>Condição de junção entre a chave da tabela e <c>es_streams.stream_id</c> (texto).</summary>
+    /// <summary>
+    /// Condição de junção entre a chave da tabela e <c>es_streams.stream_id</c> (texto) que usa o <b>índice da tabela</b>:
+    /// a conversão fica do lado do <c>stream_id</c>. Sem isso, chave numérica comparada com texto vira varredura completa.
+    /// </summary>
     string KeyJoin(string tableAlias, TableColumn key, string streamIdExpression);
+
+    /// <summary>
+    /// A chave da tabela convertida no texto de <c>stream_id</c> (mesmo conjunto de caracteres e collation), para a
+    /// junção usar o <b>índice de <c>es_streams</c></b>. <paramref name="lowerCase"/>: GUIDs ficam em minúsculas no stream_id.
+    /// </summary>
+    string KeyAsStreamId(string tableAlias, TableColumn key, bool lowerCase);
 
     /// <summary>Expressão que converte a chave da tabela em texto.</summary>
     string KeyAsText(string tableAlias, TableColumn key);

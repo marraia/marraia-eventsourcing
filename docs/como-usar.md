@@ -369,6 +369,21 @@ Esses eventos saem com `source = legacy` e autor `legacy-system`. Limites: alter
 viram uma só, a hora é a da detecção, e não há motivo. Para volume grande ou necessidade de cada alteração, a captura
 pode ser trocada pelo **Google Datastream** (v2) sem mudar os eventos.
 
+**Como a reconciliação roda** ([ADR-0005](adr/0005-reconciliacao-passada-completa.md)):
+
+- **Passada completa a cada ciclo:** a tabela inteira é verificada e todas as mudanças são registradas no mesmo ciclo,
+  lendo em blocos pela chave (`batchSize`, padrão 5.000 linhas por consulta). A comparação é feita no banco, usando
+  índice, inclusive com chave numérica.
+- **Uma instância por vez, por tabela** (trava no banco): réplicas da aplicação não repetem a mesma varredura.
+- **Gravação em lotes** de 100 linhas por transação, em até 4 conexões; **tabelas em paralelo** no mesmo ciclo.
+- **Custo de referência** (MySQL 8.4 no Docker Desktop): 1 milhão de linhas ≈ 14 s por passada sem mudanças; 12 mil
+  mudanças registradas em ≈ 1 minuto. Escolha o intervalo de cada tabela bem acima da duração da passada:
+
+```csharp
+.DetectExternalChanges(every: TimeSpan.FromMinutes(1))          // tabela pequena
+.DetectExternalChanges(every: TimeSpan.FromHours(1))            // tabela de milhões de linhas
+```
+
 **Id reutilizado não é restauração.** Se uma linha aparece com o id de um registro excluído (TRUNCATE, backup
 restaurado, contador `AUTO_INCREMENT` reposto), é **outra entidade**. A biblioteca abre um **novo ciclo de vida** no
 mesmo histórico: o registro novo é comparado com o vazio, não com o excluído. A aplicação faz o mesmo ao chamar
