@@ -5,7 +5,8 @@ namespace Marraia.EventSourcing.History;
 
 /// <summary>
 /// Compara dois estados campo a campo, por reflexão (em cache). Nome do campo: <see cref="AuditNameAttribute"/> ou
-/// a propriedade em camelCase. Campos com <see cref="AuditIgnoreAttribute"/> ou passados em <c>ignore</c> ficam de fora.
+/// a propriedade em camelCase. Campos com <see cref="AuditIgnoreAttribute"/> ou passados em <c>ignore</c> ficam de fora, assim
+/// como propriedades calculadas (sem set/init): são derivadas de outros campos e só duplicariam a mudança.
 /// </summary>
 public sealed class StateComparer<TState>
 {
@@ -21,7 +22,7 @@ public sealed class StateComparer<TState>
             .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
 
         _fields = typeof(TState).GetProperties(BindingFlags.Public | BindingFlags.Instance)
-            .Where(p => p.CanRead && p.GetIndexParameters().Length == 0 && !ignored.Contains(p.Name))
+            .Where(p => p.CanRead && p.CanWrite && p.GetIndexParameters().Length == 0 && !ignored.Contains(p.Name))
             .Where(p => !Has<AuditIgnoreAttribute>(p, ctorParams))
             .Select(p => (Name(p, ctorParams), (Func<TState, object?>)(s => p.GetValue(s))))
             .ToArray();
