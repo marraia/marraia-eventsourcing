@@ -2,8 +2,9 @@
 
 Biblioteca .NET para **Event Sourcing** e **Histórico de eventos**, para qualquer domínio.
 
-> **Estado: Fase 0** (estrutura, formato JSON congelado e schema MySQL). A API descrita no guia é a planejada para o MVP;
-> ainda não há pacote publicado.
+> **Estado: MVP em andamento.** Pronto e testado: modo Histórico de eventos (estilo B), ponte `Marraia.MySql`,
+> histórico/diff/auditoria, reconciliação, carga inicial e **eventos no mesmo banco ou em outro banco (outbox)**.
+> Ainda não há pacote publicado; a [POC](https://github.com/marraia/poc-eventsourcing-library) usa a biblioteca como submódulo.
 
 ## Dois modos, o mesmo núcleo
 
@@ -22,7 +23,15 @@ await journal.RecordAsync(payment.Id, new PaymentAmended(Reason: "valor corrigid
 uow.Commit();   // tabela + evento: tudo ou nada
 ```
 
-📖 **[Como usar cada modo](docs/como-usar.md)** ([HTML](docs/como-usar.html)) · **[ADR-0001](docs/adr/0001-dois-modos-sobre-o-mesmo-nucleo.md)**
+**Onde ficam os eventos é decisão de configuração.** Por padrão, no mesmo banco da tabela, na mesma transação.
+Com uma linha, em outro banco: a biblioteca grava numa outbox na sua transação e entrega em ~1 segundo.
+
+```csharp
+es.UseMarraiaMySql()
+  .UseSeparateMySqlEventLog(eventStoreConnectionString)   // opcional: sem esta linha, tudo no mesmo banco
+```
+
+📖 **[Como usar cada modo](docs/como-usar.md)** ([HTML](docs/como-usar.html)) · **[ADR-0001](docs/adr/0001-dois-modos-sobre-o-mesmo-nucleo.md)** · **[ADR-0002](docs/adr/0002-eventos-no-mesmo-banco-ou-em-outro.md)**
 
 ## Pacotes (planejados)
 
@@ -43,8 +52,8 @@ Postgres (com ponte para `Marraia.Postgres`) na v1; Mongo (com ponte para `Marra
 | Fase | Conteúdo |
 |---|---|
 | **Fase 0** ✅ | repositório, CI, versões centralizadas, formato JSON congelado (testes golden), schema MySQL versionado e pronto para particionamento |
-| **MVP** | MySQL: os dois modos, estilo B (`RecordAsync`) com ponte `Marraia.MySql`, histórico/diff/auditoria, reconciliação, carga inicial, script para GMUD; a POC passa a usar a biblioteca |
-| **v1** | histórico em outro banco (outbox), projeções em segundo plano, Postgres, dados pessoais (crypto-shredding), RabbitMQ, NuGet |
+| **MVP** (em andamento) | ✅ estilo B + ponte `Marraia.MySql`, histórico/diff/auditoria, reconciliação, carga inicial; ✅ eventos em outro banco MySQL (outbox, antecipado da v1); falta: modo Event Sourcing, estilo A. Escopo completo: MySQL: os dois modos, estilo B (`RecordAsync`) com ponte `Marraia.MySql`, histórico/diff/auditoria, reconciliação, carga inicial, script para GMUD; a POC passa a usar a biblioteca |
+| **v1** | histórico em Postgres/Mongo (outbox), projeções em segundo plano, Postgres, dados pessoais (crypto-shredding), RabbitMQ, NuGet |
 | **v2** | Mongo, Google Datastream, Pub/Sub, arquivamento |
 
 ## Desenvolvimento

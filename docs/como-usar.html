@@ -402,22 +402,50 @@ await payments.UpdateAsync(id, p =&gt; p.Amend(details, reason), ExpectedVersion
 <li>desligar o legado → <code>.TrustNoExternalWriters()</code> (sem reconciliação);</li>
 <li>Event Sourcing: a tabela vira uma projeção reconstruível.</li>
 </ol>
-<h3>3.8 Histórico em outro banco</h3>
-<p>O estado pode estar num banco e o histórico em outro (por exemplo, a tabela no MySQL e os eventos no Mongo):</p>
-<pre><code>es.UseStateStore(s =&gt; s.UseMarraiaMySql())                // onde está a tabela: controle e outbox ficam aqui
-  .UseEventLog(l =&gt; l.UseMongoDb(mongoConnectionString)); // onde fica o histórico</code></pre>
-<p>O seu código <strong>não muda</strong>: o <code>RecordAsync</code> grava o evento na <code>es_outbox</code>, dentro da sua transação no MySQL, e um worker da biblioteca o leva ao outro banco em segundos. O que muda:</p>
-<ul>
-<li>o histórico aparece com alguns segundos de atraso;</li>
-<li>a restauração usa a cópia da linha guardada no controle até o evento ser entregue;</li>
-<li>o controle e a outbox <strong>sempre</strong> ficam no banco do estado, porque precisam estar na mesma transação que a tabela.</li>
-</ul>
+<h3>3.8 Onde ficam os eventos: mesmo banco ou outro banco</h3>
+<p>É uma decisão de quem implementa, <strong>por configuração</strong>. O código da aplicação (<code>RecordAsync</code>, <code>SyncAsync</code>, <code>RestoreRowAsync</code>, consultas de histórico) é <strong>o mesmo</strong> nas duas opções.</p>
+<p><strong>Mesmo banco (padrão).</strong> Não precisa configurar nada: <code>es_events</code> fica no banco da sua tabela e o evento é gravado na <strong>mesma transação</strong> que a tabela.</p>
+<pre><code>services.AddEventSourcing(es =&gt; es
+    .UseMarraiaMySql()
+    .AddEventJournal&lt;PaymentState, Guid&gt;("payment", j =&gt; ...));</code></pre>
+<p><strong>Outro banco.</strong> Uma linha a mais:</p>
+<pre><code>services.AddEventSourcing(es =&gt; es
+    .UseMarraiaMySql()                                       // banco da tabela: controle (es_streams) e outbox (es_outbox)
+    .UseSeparateMySqlEventLog(eventStoreConnectionString)    // banco do histórico: es_events
+    .AddEventJournal&lt;PaymentState, Guid&gt;("payment", j =&gt; ...));</code></pre>
+<p>Como funciona:</p>
+<ol>
+<li>Na sua transação, a biblioteca grava o controle (<code>es_streams</code>: versão, impressão digital e cópia da linha) e o evento na <strong>outbox</strong> (<code>es_outbox</code>), no banco da tabela. Tudo ou nada, como no modo mesmo banco.</li>
+<li>Um worker da biblioteca (<code>OutboxDeliveryWorker</code>) leva os eventos para <code>es_events</code> no outro banco a cada segundo, <strong>em ordem</strong>, <strong>sem duplicar</strong> (entrega repetida é ignorada pelo <code>event_id</code>) e com <strong>reenvio</strong> se o outro banco estiver fora. Com várias instâncias da aplicação, só uma entrega por vez (trava no banco da tabela).</li>
+<li>As consultas de histórico juntam o que já está no outro banco com o que ainda está na outbox: <strong>quem acabou de gravar já vê</strong> o próprio evento.</li>
+<li>Eventos entregues ficam na outbox por um tempo (<code>RetainDelivered</code>, padrão 1 dia) e depois são apagados.</li>
+</ol>
 <table>
-<tr><th>Estado</th><th>Histórico</th><th>Disponível em</th></tr>
-<tr><td>MySQL</td><td>MySQL</td><td>MVP (mesma transação)</td></tr>
-<tr><td>MySQL</td><td>Mongo, Postgres</td><td>v1/v2 (outbox)</td></tr>
-<tr><td>Mongo</td><td>Mongo</td><td>v2 (mesma transação, replica set)</td></tr>
-<tr><td>Mongo</td><td>MySQL</td><td>v2 (outbox)</td></tr>
+<tr><th></th><th>Mesmo banco (padrão)</th><th>Outro banco</th></tr>
+<tr><td>Configuração</td><td>nada</td><td><code>UseSeparateMySqlEventLog(connectionString)</code></td></tr>
+<tr><td>Evento e tabela</td><td>mesma transação</td><td>mesma transação (evento na outbox)</td></tr>
+<tr><td>Histórico no banco do histórico</td><td>na hora</td><td>em ~1 segundo (as consultas já incluem a outbox)</td></tr>
+<tr><td>Peso no banco da tabela</td><td>todos os eventos, para sempre</td><td>só o controle e a outbox (limpa depois da entrega)</td></tr>
+<tr><td>Se o banco do histórico cair</td><td>—</td><td>a aplicação <strong>continua gravando</strong>; os eventos esperam na outbox; <strong>ler</strong> o histórico falha até ele voltar</td></tr>
+<tr><td>Restaurar um excluído</td><td>funciona</td><td>funciona (a cópia da linha está no controle, no banco da tabela)</td></tr>
+<tr><td>Peças a mais</td><td>nenhuma</td><td>worker de entrega, monitoramento do atraso</td></tr>
+<tr><td>Quando usar</td><td>a maioria dos sistemas</td><td>volume alto, banco da tabela sobrecarregado, histórico com outra retenção</td></tr>
+</table>
+<p><strong>Monitoramento.</strong> <code>IEventLogStatus.GetAsync()</code> devolve quantos eventos estão na outbox, desde quando e o último erro. Use num health check ou num alerta (ex.: pendentes há mais de 5 minutos).</p>
+<pre><code>app.MapGet("/health/event-store", async (IEventLogStatus status) =&gt;
+{
+    var s = await status.GetAsync();
+    return s.OldestPendingAt &lt; DateTimeOffset.UtcNow.AddMinutes(-5) ? Results.Problem(s.LastError) : Results.Ok(s);
+});</code></pre>
+<p><strong>Opções</strong> (<code>UseSeparateMySqlEventLog(cs, o =&gt; ...)</code>): <code>PollInterval</code> (1 s), <code>BatchSize</code> (200), <code>RetainDelivered</code> (1 dia), <code>MaxRetryDelay</code> (30 s).</p>
+<p><strong>Trocar de modo depois.</strong> Do mesmo banco para outro banco: copie <code>es_events</code> para o banco novo e esvazie a tabela antiga <strong>antes</strong>; se o banco da tabela ainda tiver eventos, a aplicação <strong>não sobe</strong> (para o histórico antigo não sumir das consultas). O schema <code>es_*</code> é o mesmo nos dois bancos (por GMUD nos dois); no banco do histórico só <code>es_events</code> e <code>es_schema_history</code> são usadas.</p>
+<p><strong>Hoje:</strong> o banco do histórico precisa ser do mesmo tipo do banco da tabela (MySQL → MySQL). Mongo e Postgres como banco do histórico entram com os providers deles, pela mesma interface (<code>IEventLog</code>):</p>
+<table>
+<tr><th>Tabela</th><th>Histórico</th><th>Disponível</th></tr>
+<tr><td>MySQL</td><td>MySQL, mesmo banco</td><td>✅</td></tr>
+<tr><td>MySQL</td><td>MySQL, outro banco (outbox)</td><td>✅</td></tr>
+<tr><td>MySQL</td><td>Mongo, Postgres (outbox)</td><td>v1/v2</td></tr>
+<tr><td>Mongo</td><td>Mongo</td><td>v2</td></tr>
 </table>
 <p>---</p>
 <h2 id="s4">4. Histórico, comparação e auditoria (os dois modos)</h2>

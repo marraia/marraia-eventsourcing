@@ -353,28 +353,79 @@ eventos**:
 2. desligar o legado → `.TrustNoExternalWriters()` (sem reconciliação);
 3. Event Sourcing: a tabela vira uma projeção reconstruível.
 
-### 3.8 Histórico em outro banco
+### 3.8 Onde ficam os eventos: mesmo banco ou outro banco
 
-O estado pode estar num banco e o histórico em outro (por exemplo, a tabela no MySQL e os eventos no Mongo):
+É uma decisão de quem implementa, **por configuração**. O código da aplicação (`RecordAsync`, `SyncAsync`,
+`RestoreRowAsync`, consultas de histórico) é **o mesmo** nas duas opções.
+
+**Mesmo banco (padrão).** Não precisa configurar nada: `es_events` fica no banco da sua tabela e o evento é gravado na
+**mesma transação** que a tabela.
 
 ```csharp
-es.UseStateStore(s => s.UseMarraiaMySql())                // onde está a tabela: controle e outbox ficam aqui
-  .UseEventLog(l => l.UseMongoDb(mongoConnectionString)); // onde fica o histórico
+services.AddEventSourcing(es => es
+    .UseMarraiaMySql()
+    .AddEventJournal<PaymentState, Guid>("payment", j => ...));
 ```
 
-O seu código **não muda**: o `RecordAsync` grava o evento na `es_outbox`, dentro da sua transação no MySQL, e um
-worker da biblioteca o leva ao outro banco em segundos. O que muda:
+**Outro banco.** Uma linha a mais:
 
-- o histórico aparece com alguns segundos de atraso;
-- a restauração usa a cópia da linha guardada no controle até o evento ser entregue;
-- o controle e a outbox **sempre** ficam no banco do estado, porque precisam estar na mesma transação que a tabela.
+```csharp
+services.AddEventSourcing(es => es
+    .UseMarraiaMySql()                                       // banco da tabela: controle (es_streams) e outbox (es_outbox)
+    .UseSeparateMySqlEventLog(eventStoreConnectionString)    // banco do histórico: es_events
+    .AddEventJournal<PaymentState, Guid>("payment", j => ...));
+```
 
-| Estado | Histórico | Disponível em |
+Como funciona:
+
+1. Na sua transação, a biblioteca grava o controle (`es_streams`: versão, impressão digital e cópia da linha) e o evento
+   na **outbox** (`es_outbox`), no banco da tabela. Tudo ou nada, como no modo mesmo banco.
+2. Um worker da biblioteca (`OutboxDeliveryWorker`) leva os eventos para `es_events` no outro banco a cada segundo,
+   **em ordem**, **sem duplicar** (entrega repetida é ignorada pelo `event_id`) e com **reenvio** se o outro banco estiver fora.
+   Com várias instâncias da aplicação, só uma entrega por vez (trava no banco da tabela).
+3. As consultas de histórico juntam o que já está no outro banco com o que ainda está na outbox: **quem acabou de gravar
+   já vê** o próprio evento.
+4. Eventos entregues ficam na outbox por um tempo (`RetainDelivered`, padrão 1 dia) e depois são apagados.
+
+| | Mesmo banco (padrão) | Outro banco |
 |---|---|---|
-| MySQL | MySQL | MVP (mesma transação) |
-| MySQL | Mongo, Postgres | v1/v2 (outbox) |
-| Mongo | Mongo | v2 (mesma transação, replica set) |
-| Mongo | MySQL | v2 (outbox) |
+| Configuração | nada | `UseSeparateMySqlEventLog(connectionString)` |
+| Evento e tabela | mesma transação | mesma transação (evento na outbox) |
+| Histórico no banco do histórico | na hora | em ~1 segundo (as consultas já incluem a outbox) |
+| Peso no banco da tabela | todos os eventos, para sempre | só o controle e a outbox (limpa depois da entrega) |
+| Se o banco do histórico cair | — | a aplicação **continua gravando**; os eventos esperam na outbox; **ler** o histórico falha até ele voltar |
+| Restaurar um excluído | funciona | funciona (a cópia da linha está no controle, no banco da tabela) |
+| Peças a mais | nenhuma | worker de entrega, monitoramento do atraso |
+| Quando usar | a maioria dos sistemas | volume alto, banco da tabela sobrecarregado, histórico com outra retenção |
+
+**Monitoramento.** `IEventLogStatus.GetAsync()` devolve quantos eventos estão na outbox, desde quando e o último erro.
+Use num health check ou num alerta (ex.: pendentes há mais de 5 minutos).
+
+```csharp
+app.MapGet("/health/event-store", async (IEventLogStatus status) =>
+{
+    var s = await status.GetAsync();
+    return s.OldestPendingAt < DateTimeOffset.UtcNow.AddMinutes(-5) ? Results.Problem(s.LastError) : Results.Ok(s);
+});
+```
+
+**Opções** (`UseSeparateMySqlEventLog(cs, o => ...)`): `PollInterval` (1 s), `BatchSize` (200),
+`RetainDelivered` (1 dia), `MaxRetryDelay` (30 s).
+
+**Trocar de modo depois.** Do mesmo banco para outro banco: copie `es_events` para o banco novo e esvazie a tabela antiga
+**antes**; se o banco da tabela ainda tiver eventos, a aplicação **não sobe** (para o histórico antigo não sumir das
+consultas). O schema `es_*` é o mesmo nos dois bancos (por GMUD nos dois); no banco do histórico só `es_events` e
+`es_schema_history` são usadas.
+
+**Hoje:** o banco do histórico precisa ser do mesmo tipo do banco da tabela (MySQL → MySQL). Mongo e Postgres como
+banco do histórico entram com os providers deles, pela mesma interface (`IEventLog`):
+
+| Tabela | Histórico | Disponível |
+|---|---|---|
+| MySQL | MySQL, mesmo banco | ✅ |
+| MySQL | MySQL, outro banco (outbox) | ✅ |
+| MySQL | Mongo, Postgres (outbox) | v1/v2 |
+| Mongo | Mongo | v2 |
 
 ---
 
