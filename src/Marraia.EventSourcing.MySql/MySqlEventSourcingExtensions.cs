@@ -75,7 +75,7 @@ public static class MySqlEventSourcingExtensions
 internal sealed class MySqlSchema : IEventStoreSchema
 {
     public int LatestVersion => MySqlEventStoreSchema.LatestVersion;
-    public Task<int> GetAppliedVersionAsync(DbConnection connection, CancellationToken cancellationToken) => MySqlEventStoreSchema.GetAppliedVersionAsync(connection, cancellationToken);
-    public Task ApplyAsync(DbConnection connection, CancellationToken cancellationToken) => MySqlEventStoreSchema.ApplyAsync(connection, cancellationToken);
-    public string GenerateScript(int fromVersion) => MySqlEventStoreSchema.GenerateScript(fromVersion);
+    public Task<SchemaState> GetStateAsync(DbConnection connection, CancellationToken cancellationToken) => MySqlEventStoreSchema.GetStateAsync(connection, cancellationToken);
+    public Task ApplyAsync(DbConnection connection, SchemaParts parts, CancellationToken cancellationToken) => MySqlEventStoreSchema.ApplyAsync(connection, parts, cancellationToken);
+    public string GenerateScript(SchemaState from, SchemaParts parts) => MySqlEventStoreSchema.GenerateScript(from.Version, parts, from.Parts);
 }

@@ -31,7 +31,7 @@ es.UseMarraiaMySql()
   .UseSeparateMySqlEventLog(eventStoreConnectionString)   // opcional: sem esta linha, tudo no mesmo banco
 ```
 
-📖 **[Como usar cada modo](docs/como-usar.md)** ([HTML](docs/como-usar.html)) · **[ADR-0001](docs/adr/0001-dois-modos-sobre-o-mesmo-nucleo.md)** · **[ADR-0002](docs/adr/0002-eventos-no-mesmo-banco-ou-em-outro.md)** · **[ADR-0003](docs/adr/0003-exclusao-restauracao-e-id-reutilizado.md)**
+📖 **[Como usar cada modo](docs/como-usar.md)** ([HTML](docs/como-usar.html)) · **[ADR-0001](docs/adr/0001-dois-modos-sobre-o-mesmo-nucleo.md)** · **[ADR-0002](docs/adr/0002-eventos-no-mesmo-banco-ou-em-outro.md)** · **[ADR-0003](docs/adr/0003-exclusao-restauracao-e-id-reutilizado.md)** · **[ADR-0004](docs/adr/0004-schema-por-papel-do-banco.md)**
 
 ## Pacotes (planejados)
 

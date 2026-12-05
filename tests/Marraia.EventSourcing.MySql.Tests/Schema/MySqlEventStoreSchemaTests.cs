@@ -1,4 +1,5 @@
 using Marraia.EventSourcing.MySql.Schema;
+using Marraia.EventSourcing.Relational.Schema;
 using MySqlConnector;
 
 namespace Marraia.EventSourcing.MySql.Tests.Schema;
@@ -6,8 +7,7 @@ namespace Marraia.EventSourcing.MySql.Tests.Schema;
 [Collection(MySqlTestGroup.Name)]
 public sealed class MySqlEventStoreSchemaTests(MySqlContainerFixture mysql)
 {
-    private static readonly string[] Tables =
-        ["es_checkpoints", "es_events", "es_outbox", "es_schema_history", "es_settings", "es_streams", "es_subject_keys"];
+    private static readonly string[] Tables = ["es_events", "es_schema_history", "es_settings", "es_streams"];
 
     [Fact]
     public void Scripts_estao_em_sequencia_e_o_script_gerado_registra_a_versao()
@@ -31,6 +31,38 @@ public sealed class MySqlEventStoreSchemaTests(MySqlContainerFixture mysql)
         Assert.Equal(MySqlEventStoreSchema.LatestVersion, await MySqlEventStoreSchema.GetAppliedVersionAsync(conn));
         Assert.Equal(Tables, await ListTablesAsync(conn));
         Assert.Equal(1L, await ScalarAsync(conn, "SELECT COUNT(*) FROM es_schema_history"));
+    }
+
+    [Theory]
+    [InlineData(SchemaParts.SameDatabase, "es_events,es_schema_history,es_settings,es_streams", "state,event-log")]
+    [InlineData(SchemaParts.StateDatabase, "es_outbox,es_schema_history,es_settings,es_streams", "state,outbox")]
+    [InlineData(SchemaParts.EventLogDatabase, "es_events,es_schema_history", "event-log")]
+    public async Task Cada_banco_recebe_so_as_tabelas_do_seu_papel(SchemaParts parts, string tables, string recorded)
+    {
+        await using var conn = await mysql.CreateDatabaseAsync();
+        await MySqlEventStoreSchema.ApplyAsync(conn, parts);
+
+        Assert.Equal(tables, string.Join(',', await ListTablesAsync(conn)));
+        Assert.Equal(recorded, await ScalarAsync(conn, "SELECT parts FROM es_schema_history"));
+        Assert.Equal(new SchemaState(MySqlEventStoreSchema.LatestVersion, parts), await MySqlEventStoreSchema.GetStateAsync(conn));
+    }
+
+    [Fact]
+    public async Task Parte_que_falta_e_acrescentada_sem_repetir_a_versao()
+    {
+        await using var conn = await mysql.CreateDatabaseAsync();
+        await MySqlEventStoreSchema.ApplyAsync(conn, SchemaParts.SameDatabase);
+
+        // o script da GMUD para passar a ter a outbox (eventos indo para outro banco)
+        var sql = MySqlEventStoreSchema.GenerateScript(MySqlEventStoreSchema.LatestVersion, SchemaParts.StateDatabase, SchemaParts.SameDatabase);
+        Assert.Contains("CREATE TABLE IF NOT EXISTS es_outbox", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("es_streams (", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("INSERT INTO es_schema_history", sql, StringComparison.Ordinal);
+
+        await MySqlEventStoreSchema.ApplyAsync(conn, SchemaParts.StateDatabase);
+        Assert.Contains("es_outbox", await ListTablesAsync(conn));
+        Assert.Equal(1L, await ScalarAsync(conn, "SELECT COUNT(*) FROM es_schema_history"));
+        Assert.Equal("state,event-log,outbox", await ScalarAsync(conn, "SELECT parts FROM es_schema_history"));
     }
 
     [Fact]

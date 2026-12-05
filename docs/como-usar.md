@@ -217,14 +217,22 @@ evento para cada mudança, com intenção, autor, motivo e o estado depois da mu
 
 ### 3.1 O que a biblioteca cria no seu banco
 
-Só tabelas novas, com prefixo `es_` (o script vem pronto para a GMUD, seção 5):
+Só tabelas novas, com prefixo `es_` (o script vem pronto para a GMUD, seção 5). **Cada banco recebe só as tabelas do
+papel dele**: nenhuma tabela fica vazia sem uso.
 
-| Tabela | Para quê |
+| Tabela | Para quê | Por que fica nesse banco |
+|---|---|---|
+| `es_streams` | controle por registro: versão atual, situação, impressão digital e cópia da linha | é gravada **na mesma transação** da sua tabela (conflito de versão, restauração de excluídos, detecção do legado) |
+| `es_settings` | marcadores internos (ex.: carga inicial concluída) | acompanha o controle |
+| `es_events` | os eventos (o histórico) | no banco do histórico: o mesmo da tabela (padrão) ou outro (seção 3.8) |
+| `es_outbox` | eventos a caminho do outro banco | só quando o histórico fica em outro banco: é o que garante, na mesma transação, que nenhum evento se perde |
+| `es_schema_history` | versão e partes do schema aplicadas | em todo banco que tem tabelas `es_*` |
+
+| Onde | Tabelas `es_*` |
 |---|---|
-| `es_events` | os eventos (o histórico) |
-| `es_streams` | controle por registro: versão atual, situação, impressão digital da linha |
-| `es_outbox` | eventos a enviar, quando o histórico fica em outro banco (seção 3.8) |
-| `es_settings`, `es_schema_history` | controle interno |
+| Mesmo banco (padrão) | `es_streams`, `es_settings`, `es_events`, `es_schema_history` |
+| Outro banco: banco da tabela | `es_streams`, `es_settings`, `es_outbox`, `es_schema_history` |
+| Outro banco: banco do histórico | `es_events`, `es_schema_history` |
 
 A sua tabela (`payments`) só recebe `SELECT`, e `INSERT`/`UPDATE`/`DELETE` apenas no estilo A.
 
@@ -425,8 +433,9 @@ app.MapGet("/health/event-store", async (IEventLogStatus status) =>
 
 **Trocar de modo depois.** Do mesmo banco para outro banco: copie `es_events` para o banco novo e esvazie a tabela antiga
 **antes**; se o banco da tabela ainda tiver eventos, a aplicação **não sobe** (para o histórico antigo não sumir das
-consultas). O schema `es_*` é o mesmo nos dois bancos (por GMUD nos dois); no banco do histórico só `es_events` e
-`es_schema_history` são usadas.
+consultas). O banco da tabela passa a precisar de `es_outbox`: gere o script com
+`GenerateScript(fromVersion: 1, parts: SchemaParts.StateDatabase, appliedParts: SchemaParts.SameDatabase)` (seção 5).
+Depois de copiar os eventos, `es_events` pode ser removida do banco da tabela.
 
 **Hoje:** o banco do histórico precisa ser do mesmo tipo do banco da tabela (MySQL → MySQL). Mongo e Postgres como
 banco do histórico entram com os providers deles, pela mesma interface (`IEventLog`):
@@ -470,12 +479,21 @@ app.MapHistoryEndpoints<PaymentState, Guid>("payment", "/payments");   // /payme
 ## 5. Banco de dados e GMUD
 
 - Em produção a biblioteca **nunca cria tabelas**: ela valida no startup e falha se faltar algo.
-- O script para a GMUD é gerado pela própria biblioteca:
+- O script para a GMUD é gerado pela própria biblioteca, **um por banco**, conforme o papel dele (`SchemaParts`):
 
 ```csharp
-var sql = MySqlEventStoreSchema.GenerateScript(fromVersion: 0);   // versão já aplicada no banco → script incremental
-File.WriteAllText("gmud-event-store.sql", sql);
+// Eventos no mesmo banco da tabela (padrão)
+File.WriteAllText("gmud-event-store.sql", MySqlEventStoreSchema.GenerateScript(fromVersion: 0));
+
+// Eventos em outro banco: um script para cada banco
+File.WriteAllText("gmud-banco-da-tabela.sql",    MySqlEventStoreSchema.GenerateScript(0, SchemaParts.StateDatabase));
+File.WriteAllText("gmud-banco-do-historico.sql", MySqlEventStoreSchema.GenerateScript(0, SchemaParts.EventLogDatabase));
 ```
+
+- `fromVersion` é a versão já aplicada no banco: com ela, o script é incremental. `es_schema_history` guarda a versão e
+  as partes aplicadas; se faltar alguma (ex.: trocou de modo), o startup diz exatamente qual script gerar.
+- `es_checkpoints` (projeções) e `es_subject_keys` (LGPD) entram em scripts futuros, junto com as funcionalidades que
+  as usam ([ADR-0004](adr/0004-schema-por-papel-do-banco.md)).
 
 - As tabelas `es_events` já nascem com chaves compatíveis com **particionamento por entidade**. Para volume grande, o
   script gerado pode incluir `PARTITION BY KEY(stream_id)` sem mudar as chaves.

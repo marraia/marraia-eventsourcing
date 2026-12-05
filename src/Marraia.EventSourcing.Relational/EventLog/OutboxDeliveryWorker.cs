@@ -123,19 +123,9 @@ internal sealed partial class OutboxDeliveryWorker(
     {
         await using var c = placement.CreateSeparateConnection(services);
         await Db.OpenAsync(c, ct).ConfigureAwait(false);
-        switch (mode)
-        {
-            case SchemaMode.Auto:
-                await schema.ApplyAsync(c, ct).ConfigureAwait(false);
-                break;
-            case SchemaMode.Validate:
-                var applied = await schema.GetAppliedVersionAsync(c, ct).ConfigureAwait(false);
-                if (applied < schema.LatestVersion)
-                    throw new EventSourcingUsageException(
-                        $"O schema do banco do log de eventos está na versão {applied}, mas a biblioteca precisa da {schema.LatestVersion}. " +
-                        $"Aplique o script de GenerateScript(fromVersion: {applied}) também nesse banco. Os eventos continuam guardados na outbox.");
-                break;
-        }
+        // O banco do log só precisa de es_events (e es_schema_history). Os eventos esperam na outbox enquanto isso falhar.
+        await Hosting.EventStoreStartup.PrepareSchemaAsync(schema, mode, c, SchemaParts.EventLogDatabase,
+            "do banco do log de eventos", ct).ConfigureAwait(false);
     }
 
     private static string Truncate(string text, int max) => text.Length <= max ? text : text[..max];

@@ -37,7 +37,7 @@
 6. Formato gravado congelado (JSON com `decimal` sem perda e instantes UTC em microssegundos), schema SQL versionado, script gerado
    para GMUD, validação no startup, tabelas prontas para particionamento por entidade.
 7. Chaves das tabelas existentes: GUID com índice ou `AUTO_INCREMENT`.
-8. Dados pessoais: `[PersonalData]`/`[DataSubject]` e `es_subject_keys` no formato desde o MVP; crypto-shredding na v1.
+8. Dados pessoais: `[PersonalData]`/`[DataSubject]` e `es_subject_keys` no formato desde o MVP; crypto-shredding na v1. (Atualização: a tabela `es_subject_keys` entra só com o crypto-shredding; ver [ADR-0004](0004-schema-por-papel-do-banco.md).)
 
 ## Alternativas consideradas
 

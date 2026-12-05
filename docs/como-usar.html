@@ -308,13 +308,20 @@ await invoices.CreateAsync(Invoice.Issue(Guid.NewGuid(), customerId, 150.00m), c
 <h2 id="s3">3. Modo Histórico de eventos</h2>
 <p>A tabela continua sendo a verdade do estado e <strong>não muda de estrutura</strong>. A biblioteca grava, ao lado dela, um evento para cada mudança, com intenção, autor, motivo e o estado depois da mudança.</p>
 <h3>3.1 O que a biblioteca cria no seu banco</h3>
-<p>Só tabelas novas, com prefixo <code>es_</code> (o script vem pronto para a GMUD, seção 5):</p>
+<p>Só tabelas novas, com prefixo <code>es_</code> (o script vem pronto para a GMUD, seção 5). <strong>Cada banco recebe só as tabelas do papel dele</strong>: nenhuma tabela fica vazia sem uso.</p>
 <table>
-<tr><th>Tabela</th><th>Para quê</th></tr>
-<tr><td><code>es_events</code></td><td>os eventos (o histórico)</td></tr>
-<tr><td><code>es_streams</code></td><td>controle por registro: versão atual, situação, impressão digital da linha</td></tr>
-<tr><td><code>es_outbox</code></td><td>eventos a enviar, quando o histórico fica em outro banco (seção 3.8)</td></tr>
-<tr><td><code>es_settings</code>, <code>es_schema_history</code></td><td>controle interno</td></tr>
+<tr><th>Tabela</th><th>Para quê</th><th>Por que fica nesse banco</th></tr>
+<tr><td><code>es_streams</code></td><td>controle por registro: versão atual, situação, impressão digital e cópia da linha</td><td>é gravada <strong>na mesma transação</strong> da sua tabela (conflito de versão, restauração de excluídos, detecção do legado)</td></tr>
+<tr><td><code>es_settings</code></td><td>marcadores internos (ex.: carga inicial concluída)</td><td>acompanha o controle</td></tr>
+<tr><td><code>es_events</code></td><td>os eventos (o histórico)</td><td>no banco do histórico: o mesmo da tabela (padrão) ou outro (seção 3.8)</td></tr>
+<tr><td><code>es_outbox</code></td><td>eventos a caminho do outro banco</td><td>só quando o histórico fica em outro banco: é o que garante, na mesma transação, que nenhum evento se perde</td></tr>
+<tr><td><code>es_schema_history</code></td><td>versão e partes do schema aplicadas</td><td>em todo banco que tem tabelas <code>es_*</code></td></tr>
+</table>
+<table>
+<tr><th>Onde</th><th>Tabelas <code>es_*</code></th></tr>
+<tr><td>Mesmo banco (padrão)</td><td><code>es_streams</code>, <code>es_settings</code>, <code>es_events</code>, <code>es_schema_history</code></td></tr>
+<tr><td>Outro banco: banco da tabela</td><td><code>es_streams</code>, <code>es_settings</code>, <code>es_outbox</code>, <code>es_schema_history</code></td></tr>
+<tr><td>Outro banco: banco do histórico</td><td><code>es_events</code>, <code>es_schema_history</code></td></tr>
 </table>
 <p>A sua tabela (<code>payments</code>) só recebe <code>SELECT</code>, e <code>INSERT</code>/<code>UPDATE</code>/<code>DELETE</code> apenas no estilo A.</p>
 <h3>3.2 Configuração</h3>
@@ -441,7 +448,7 @@ await payments.UpdateAsync(id, p =&gt; p.Amend(details, reason), ExpectedVersion
     return s.OldestPendingAt &lt; DateTimeOffset.UtcNow.AddMinutes(-5) ? Results.Problem(s.LastError) : Results.Ok(s);
 });</code></pre>
 <p><strong>Opções</strong> (<code>UseSeparateMySqlEventLog(cs, o =&gt; ...)</code>): <code>PollInterval</code> (1 s), <code>BatchSize</code> (200), <code>RetainDelivered</code> (1 dia), <code>MaxRetryDelay</code> (30 s).</p>
-<p><strong>Trocar de modo depois.</strong> Do mesmo banco para outro banco: copie <code>es_events</code> para o banco novo e esvazie a tabela antiga <strong>antes</strong>; se o banco da tabela ainda tiver eventos, a aplicação <strong>não sobe</strong> (para o histórico antigo não sumir das consultas). O schema <code>es_*</code> é o mesmo nos dois bancos (por GMUD nos dois); no banco do histórico só <code>es_events</code> e <code>es_schema_history</code> são usadas.</p>
+<p><strong>Trocar de modo depois.</strong> Do mesmo banco para outro banco: copie <code>es_events</code> para o banco novo e esvazie a tabela antiga <strong>antes</strong>; se o banco da tabela ainda tiver eventos, a aplicação <strong>não sobe</strong> (para o histórico antigo não sumir das consultas). O banco da tabela passa a precisar de <code>es_outbox</code>: gere o script com <code>GenerateScript(fromVersion: 1, parts: SchemaParts.StateDatabase, appliedParts: SchemaParts.SameDatabase)</code> (seção 5). Depois de copiar os eventos, <code>es_events</code> pode ser removida do banco da tabela.</p>
 <p><strong>Hoje:</strong> o banco do histórico precisa ser do mesmo tipo do banco da tabela (MySQL → MySQL). Mongo e Postgres como banco do histórico entram com os providers deles, pela mesma interface (<code>IEventLog</code>):</p>
 <table>
 <tr><th>Tabela</th><th>Histórico</th><th>Disponível</th></tr>
@@ -468,10 +475,18 @@ var deleted = await audits.DeletedAsync("payment", customerId, ct);             
 <h2 id="s5">5. Banco de dados e GMUD</h2>
 <ul>
 <li>Em produção a biblioteca <strong>nunca cria tabelas</strong>: ela valida no startup e falha se faltar algo.</li>
-<li>O script para a GMUD é gerado pela própria biblioteca:</li>
+<li>O script para a GMUD é gerado pela própria biblioteca, <strong>um por banco</strong>, conforme o papel dele (<code>SchemaParts</code>):</li>
 </ul>
-<pre><code>var sql = MySqlEventStoreSchema.GenerateScript(fromVersion: 0);   // versão já aplicada no banco → script incremental
-File.WriteAllText("gmud-event-store.sql", sql);</code></pre>
+<pre><code>// Eventos no mesmo banco da tabela (padrão)
+File.WriteAllText("gmud-event-store.sql", MySqlEventStoreSchema.GenerateScript(fromVersion: 0));
+
+// Eventos em outro banco: um script para cada banco
+File.WriteAllText("gmud-banco-da-tabela.sql",    MySqlEventStoreSchema.GenerateScript(0, SchemaParts.StateDatabase));
+File.WriteAllText("gmud-banco-do-historico.sql", MySqlEventStoreSchema.GenerateScript(0, SchemaParts.EventLogDatabase));</code></pre>
+<ul>
+<li><code>fromVersion</code> é a versão já aplicada no banco: com ela, o script é incremental. <code>es_schema_history</code> guarda a versão e as partes aplicadas; se faltar alguma (ex.: trocou de modo), o startup diz exatamente qual script gerar.</li>
+<li><code>es_checkpoints</code> (projeções) e <code>es_subject_keys</code> (LGPD) entram em scripts futuros, junto com as funcionalidades que as usam (<a href="adr/0004-schema-por-papel-do-banco.md">ADR-0004</a>).</li>
+</ul>
 <ul>
 <li>As tabelas <code>es_events</code> já nascem com chaves compatíveis com <strong>particionamento por entidade</strong>. Para volume grande, o script gerado pode incluir <code>PARTITION BY KEY(stream_id)</code> sem mudar as chaves.</li>
 <li>Usuário do banco: a biblioteca precisa de <code>SELECT, INSERT, UPDATE, DELETE</code> nas tabelas <code>es_*</code> e, no Histórico de eventos, de <code>SELECT</code> na sua tabela (mais <code>INSERT, UPDATE, DELETE</code> no estilo A). <code>es_events</code> só recebe <code>INSERT</code>.</li>

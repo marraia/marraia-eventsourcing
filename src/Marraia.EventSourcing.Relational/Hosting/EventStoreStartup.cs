@@ -31,19 +31,10 @@ internal sealed partial class EventStoreStartup(
         var connections = scope.ServiceProvider.GetRequiredService<IEventStoreConnections>();
         await using var connection = await ConnectAsync(connections, cancellationToken).ConfigureAwait(false);
 
-        switch (options.Value.SchemaMode)
-        {
-            case SchemaMode.Auto:
-                await schema.ApplyAsync(connection, cancellationToken).ConfigureAwait(false);
-                break;
-            case SchemaMode.Validate:
-                var applied = await schema.GetAppliedVersionAsync(connection, cancellationToken).ConfigureAwait(false);
-                if (applied < schema.LatestVersion)
-                    throw new EventSourcingUsageException(
-                        $"O schema do event store está na versão {applied}, mas a biblioteca precisa da {schema.LatestVersion}. " +
-                        $"Gere o script com GenerateScript(fromVersion: {applied}) e aplique por GMUD (ou use SchemaMode.Auto em desenvolvimento).");
-                break;
-        }
+        // Cada banco recebe só as tabelas do seu papel: com os eventos em outro banco, o da tabela não tem es_events.
+        var parts = placement.IsSeparate ? SchemaParts.StateDatabase : SchemaParts.SameDatabase;
+        await PrepareSchemaAsync(schema, options.Value.SchemaMode, connection, parts, "do event store (banco da sua tabela)", cancellationToken)
+            .ConfigureAwait(false);
 
         if (placement.IsSeparate)
         {
@@ -73,6 +64,26 @@ internal sealed partial class EventStoreStartup(
     }
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    /// <summary>Auto: aplica o que falta. Validate: falha se faltar versão ou parte, dizendo qual script gerar.</summary>
+    internal static async Task PrepareSchemaAsync(IEventStoreSchema schema, SchemaMode mode, DbConnection connection, SchemaParts parts,
+        string what, CancellationToken ct)
+    {
+        switch (mode)
+        {
+            case SchemaMode.Auto:
+                await schema.ApplyAsync(connection, parts, ct).ConfigureAwait(false);
+                break;
+            case SchemaMode.Validate:
+                var state = await schema.GetStateAsync(connection, ct).ConfigureAwait(false);
+                if (!state.Satisfies(schema.LatestVersion, parts))
+                    throw new EventSourcingUsageException(
+                        $"O schema {what} está na versão {state.Version} com as partes [{state.Parts}], mas a biblioteca precisa da versão " +
+                        $"{schema.LatestVersion} com [{parts}]. Gere o script com GenerateScript(fromVersion: {state.Version}, parts: SchemaParts.{parts}, " +
+                        $"appliedParts: {state.Parts}) e aplique por GMUD (ou use SchemaMode.Auto em desenvolvimento).");
+                break;
+        }
+    }
 
     /// <summary>
     /// Log em outro banco, mas com eventos ainda no banco do estado: o histórico antigo ficaria invisível.

@@ -55,7 +55,9 @@ public sealed class SeparateEventLogTests(MySqlContainerFixture mysql) : IAsyncL
         await AmendAsync(id, 20m, expectedVersion: 1);
 
         await WaitDeliveredAsync();
-        Assert.Equal(0L, await ScalarAsync(_state, "SELECT COUNT(*) FROM es_events"));
+        // cada banco só com as tabelas do seu papel
+        Assert.Equal("es_outbox,es_schema_history,es_settings,es_streams,payments", await TablesAsync(_state));
+        Assert.Equal("es_events,es_schema_history", await TablesAsync(_log));
         Assert.Equal(2L, await ScalarAsync(_log, $"SELECT COUNT(*) FROM es_events WHERE stream_id = '{id}'"));
         Assert.Equal("10.50", await ScalarAsync(_log, $"SELECT JSON_UNQUOTE(JSON_EXTRACT(row_image, '$.amount')) FROM es_events WHERE stream_id = '{id}' AND version = 1"));
 
@@ -133,6 +135,8 @@ public sealed class SeparateEventLogTests(MySqlContainerFixture mysql) : IAsyncL
         await CreateLogDatabaseAsync();
         var ex = await Assert.ThrowsAsync<EventSourcingUsageException>(() => StartAsync());
         Assert.Contains("es_events", ex.Message, StringComparison.Ordinal);
+        // a parte que faltava (outbox) foi acrescentada e registrada, sem perder as que já existiam
+        Assert.Equal("state,event-log,outbox", await ScalarAsync(_state, "SELECT parts FROM es_schema_history WHERE version = 1"));
     }
 
     // ---------------------------------------------------------------- apoio
@@ -250,6 +254,9 @@ public sealed class SeparateEventLogTests(MySqlContainerFixture mysql) : IAsyncL
         await using var cmd = new MySqlCommand(sql, c, tx);
         await cmd.ExecuteNonQueryAsync();
     }
+
+    private static async Task<string?> TablesAsync(string connectionString) => (string?)await ScalarAsync(connectionString,
+        "SELECT GROUP_CONCAT(table_name ORDER BY table_name) FROM information_schema.tables WHERE table_schema = DATABASE()");
 
     private static async Task<object?> ScalarAsync(string connectionString, string sql)
     {
