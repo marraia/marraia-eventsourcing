@@ -133,6 +133,23 @@ public sealed class SeparateEventLogTests(MySqlContainerFixture mysql) : IAsyncL
     }
 
     [Fact]
+    public async Task Sobras_do_modo_marcado_sao_apagadas_ao_voltar_para_o_padrao()
+    {
+        await CreateLogDatabaseAsync();
+        await StartAsync(retainDelivered: TimeSpan.FromHours(1));
+        await RegisterAsync(10m);
+        await WaitDeliveredAsync();
+        await DisposeAsync();
+        _services = null;
+
+        await StartAsync();   // volta ao padrão (apagar na entrega)
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (Convert.ToInt64(await ScalarAsync(_state, "SELECT COUNT(*) FROM es_outbox"), System.Globalization.CultureInfo.InvariantCulture) > 0 && DateTime.UtcNow < deadline)
+            await Task.Delay(100);
+        Assert.Equal(0L, await ScalarAsync(_state, "SELECT COUNT(*) FROM es_outbox"));
+    }
+
+    [Fact]
     public async Task Entrega_repetida_no_meio_de_um_lote_nao_duplica_nem_perde_eventos()
     {
         await CreateLogDatabaseAsync();

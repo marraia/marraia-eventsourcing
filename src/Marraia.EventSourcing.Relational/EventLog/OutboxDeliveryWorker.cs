@@ -24,6 +24,7 @@ internal sealed partial class OutboxDeliveryWorker(
 {
     private const string LockName = "es_outbox:event-log";
     private bool _logSchemaReady;
+    private bool _leftoversCleaned;
     private int _failures;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -120,9 +121,20 @@ internal sealed partial class OutboxDeliveryWorker(
                 if (batch.Count < batchSize) break;
             }
 
-            if (options.Value.RetainDelivered > TimeSpan.Zero)   // modo diagnóstico: entregues marcados, apagados depois
-                await Db.ExecuteAsync(c, null, $"DELETE FROM es_outbox WHERE destination = @d AND delivered_at < @before {sql.Limit(1000)}", ct,
-                    ("@d", Outbox.Destination), ("@before", Db.ToDb(time.GetUtcNow() - options.Value.RetainDelivered))).ConfigureAwait(false);
+            // Modo diagnóstico (RetainDelivered > 0): entregues ficam marcados e são apagados depois. Padrão (zero): já
+            // saíram na entrega; a limpeza por faixa roda só uma vez, para sobras de quando o modo marcado estava ligado
+            // (por faixa ela trava intervalos do índice, por isso não roda a cada rodada).
+            if (options.Value.RetainDelivered > TimeSpan.Zero || !_leftoversCleaned)
+            {
+                int removed;
+                do
+                {
+                    removed = await Db.ExecuteAsync(c, null, $"DELETE FROM es_outbox WHERE destination = @d AND delivered_at < @before {sql.Limit(1000)}", ct,
+                        ("@d", Outbox.Destination), ("@before", Db.ToDb(time.GetUtcNow() - options.Value.RetainDelivered))).ConfigureAwait(false);
+                }
+                while (removed == 1000 && !_leftoversCleaned && options.Value.RetainDelivered <= TimeSpan.Zero);
+                _leftoversCleaned = true;
+            }
             return delivered;
         }
         finally

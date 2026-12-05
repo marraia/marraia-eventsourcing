@@ -400,11 +400,18 @@ Como funciona:
 1. Na sua transação, a biblioteca grava o controle (`es_streams`: versão, impressão digital e cópia da linha) e o evento
    na **outbox** (`es_outbox`), no banco da tabela. Tudo ou nada, como no modo mesmo banco.
 2. Um worker da biblioteca (`OutboxDeliveryWorker`) leva os eventos para `es_events` no outro banco a cada segundo,
-   **em ordem**, **sem duplicar** (entrega repetida é ignorada pelo `event_id`) e com **reenvio** se o outro banco estiver fora.
+   **em lotes** (até 200 por transação; com fila, emenda um lote no outro sem esperar), **em ordem**, **sem duplicar**
+   (entrega repetida é ignorada pelo `event_id`) e com **reenvio** se o outro banco estiver fora. Se um lote falha, ele
+   repete evento a evento e para exatamente no evento com problema.
    Com várias instâncias da aplicação, só uma entrega por vez (trava no banco da tabela).
 3. As consultas de histórico juntam o que já está no outro banco com o que ainda está na outbox: **quem acabou de gravar
    já vê** o próprio evento.
-4. Eventos entregues ficam na outbox por um tempo (`RetainDelivered`, padrão 1 dia) e depois são apagados.
+4. Evento entregue **sai da outbox na hora** (um `DELETE` pela chave, por lote): a outbox fica do tamanho da fila e não
+   pesa no banco da tabela. O histórico completo já está em `es_events`.
+
+**Vazão medida** (MySQL 8.4 no Docker Desktop, Windows): **cerca de 2.000 eventos por segundo** (20 mil em ~10 s).
+Entregando um evento por vez eram ~66 por segundo. Em produção, meça no seu ambiente: o limite costuma ser a
+latência de gravação dos dois bancos.
 
 | | Mesmo banco (padrão) | Outro banco |
 |---|---|---|
@@ -429,7 +436,8 @@ app.MapGet("/health/event-store", async (IEventLogStatus status) =>
 ```
 
 **Opções** (`UseSeparateMySqlEventLog(cs, o => ...)`): `PollInterval` (1 s), `BatchSize` (200),
-`RetainDelivered` (1 dia), `MaxRetryDelay` (30 s).
+`RetainDelivered` (zero: apaga na entrega; maior que zero mantém o entregue marcado em `delivered_at` por esse tempo,
+só para diagnóstico, com cerca de 2x mais escrita e binlog no banco da tabela), `MaxRetryDelay` (30 s).
 
 **Trocar de modo depois.** Do mesmo banco para outro banco: copie `es_events` para o banco novo e esvazie a tabela antiga
 **antes**; se o banco da tabela ainda tiver eventos, a aplicação **não sobe** (para o histórico antigo não sumir das

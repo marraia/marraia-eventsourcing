@@ -426,10 +426,11 @@ await payments.UpdateAsync(id, p =&gt; p.Amend(details, reason), ExpectedVersion
 <p>Como funciona:</p>
 <ol>
 <li>Na sua transação, a biblioteca grava o controle (<code>es_streams</code>: versão, impressão digital e cópia da linha) e o evento na <strong>outbox</strong> (<code>es_outbox</code>), no banco da tabela. Tudo ou nada, como no modo mesmo banco.</li>
-<li>Um worker da biblioteca (<code>OutboxDeliveryWorker</code>) leva os eventos para <code>es_events</code> no outro banco a cada segundo, <strong>em ordem</strong>, <strong>sem duplicar</strong> (entrega repetida é ignorada pelo <code>event_id</code>) e com <strong>reenvio</strong> se o outro banco estiver fora. Com várias instâncias da aplicação, só uma entrega por vez (trava no banco da tabela).</li>
+<li>Um worker da biblioteca (<code>OutboxDeliveryWorker</code>) leva os eventos para <code>es_events</code> no outro banco a cada segundo, <strong>em lotes</strong> (até 200 por transação; com fila, emenda um lote no outro sem esperar), <strong>em ordem</strong>, <strong>sem duplicar</strong> (entrega repetida é ignorada pelo <code>event_id</code>) e com <strong>reenvio</strong> se o outro banco estiver fora. Se um lote falha, ele repete evento a evento e para exatamente no evento com problema. Com várias instâncias da aplicação, só uma entrega por vez (trava no banco da tabela).</li>
 <li>As consultas de histórico juntam o que já está no outro banco com o que ainda está na outbox: <strong>quem acabou de gravar já vê</strong> o próprio evento.</li>
-<li>Eventos entregues ficam na outbox por um tempo (<code>RetainDelivered</code>, padrão 1 dia) e depois são apagados.</li>
+<li>Evento entregue <strong>sai da outbox na hora</strong> (um <code>DELETE</code> pela chave, por lote): a outbox fica do tamanho da fila e não pesa no banco da tabela. O histórico completo já está em <code>es_events</code>.</li>
 </ol>
+<p><strong>Vazão medida</strong> (MySQL 8.4 no Docker Desktop, Windows): <strong>cerca de 2.000 eventos por segundo</strong> (20 mil em ~10 s). Entregando um evento por vez eram ~66 por segundo. Em produção, meça no seu ambiente: o limite costuma ser a latência de gravação dos dois bancos.</p>
 <table>
 <tr><th></th><th>Mesmo banco (padrão)</th><th>Outro banco</th></tr>
 <tr><td>Configuração</td><td>nada</td><td><code>UseSeparateMySqlEventLog(connectionString)</code></td></tr>
@@ -447,7 +448,7 @@ await payments.UpdateAsync(id, p =&gt; p.Amend(details, reason), ExpectedVersion
     var s = await status.GetAsync();
     return s.OldestPendingAt &lt; DateTimeOffset.UtcNow.AddMinutes(-5) ? Results.Problem(s.LastError) : Results.Ok(s);
 });</code></pre>
-<p><strong>Opções</strong> (<code>UseSeparateMySqlEventLog(cs, o =&gt; ...)</code>): <code>PollInterval</code> (1 s), <code>BatchSize</code> (200), <code>RetainDelivered</code> (1 dia), <code>MaxRetryDelay</code> (30 s).</p>
+<p><strong>Opções</strong> (<code>UseSeparateMySqlEventLog(cs, o =&gt; ...)</code>): <code>PollInterval</code> (1 s), <code>BatchSize</code> (200), <code>RetainDelivered</code> (zero: apaga na entrega; maior que zero mantém o entregue marcado em <code>delivered_at</code> por esse tempo, só para diagnóstico, com cerca de 2x mais escrita e binlog no banco da tabela), <code>MaxRetryDelay</code> (30 s).</p>
 <p><strong>Trocar de modo depois.</strong> Do mesmo banco para outro banco: copie <code>es_events</code> para o banco novo e esvazie a tabela antiga <strong>antes</strong>; se o banco da tabela ainda tiver eventos, a aplicação <strong>não sobe</strong> (para o histórico antigo não sumir das consultas). O banco da tabela passa a precisar de <code>es_outbox</code>: gere o script com <code>GenerateScript(fromVersion: 1, parts: SchemaParts.StateDatabase, appliedParts: SchemaParts.SameDatabase)</code> (seção 5). Depois de copiar os eventos, <code>es_events</code> pode ser removida do banco da tabela.</p>
 <p><strong>Hoje:</strong> o banco do histórico precisa ser do mesmo tipo do banco da tabela (MySQL → MySQL). Mongo e Postgres como banco do histórico entram com os providers deles, pela mesma interface (<code>IEventLog</code>):</p>
 <table>

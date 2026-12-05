@@ -34,6 +34,38 @@ O dono da biblioteca quer que **quem implementa escolha**, sem mudar o código d
 - A ordem global (`position`) no banco do log segue a ordem de entrega; a ordem **por entidade** (versão) é garantida.
 - Fora do escopo agora: copiar eventos entre modos (ferramenta de migração), log em Postgres/Mongo.
 
+## Atualização (2026-12-05): vazão da entrega
+
+Medição com 20 mil eventos na outbox: **~66 eventos/s** entregando um por vez. Cada evento fazia duas gravações
+confirmadas: o `INSERT` no log e o `UPDATE` na outbox. Mudanças:
+
+1. **Entrega em lote:** até `BatchSize` (200) eventos num único `INSERT` multi-linha, numa transação no log, e um único
+   comando na outbox. Em qualquer erro, o lote é desfeito e repetido evento a evento: esse caminho é idempotente e para
+   exatamente no evento com problema.
+2. **Índice na ordem de leitura** (script `002`): `ix_es_outbox_pending (destination, delivered_at, id)`. Sem ele, o
+   MySQL ordenava todos os pendentes a cada lote.
+3. **Saída da fila na entrega** (validado com o arquiteto): `RetainDelivered` passou a ter padrão **zero**. O entregue
+   é apagado na hora, num `DELETE ... WHERE id IN (...)` por lote, só depois do commit no log.
+   - **Por que apagar e não marcar:** marcar e apagar depois escreve cada linha três vezes (INSERT, UPDATE e DELETE).
+     Com `binlog_row_image=FULL` (padrão no Cloud SQL), o payload vai três vezes para o binlog do banco principal.
+     A limpeza por faixa também pegava travas de intervalo que disputavam com os INSERTs da aplicação.
+   - **O rastro não se perde:** o histórico já está em `es_events`.
+   - **Corretude:** as leituras continuam corretas (outbox antes do log); queda entre o commit no log e o `DELETE` só
+     causa reentrega, que é idempotente.
+   - Os ids saem da fila **pela lista exata**, nunca por faixa: uma transação da aplicação com id menor pode ainda não
+     estar confirmada quando o lote é lido.
+   - `RetainDelivered > 0` continua disponível como modo de diagnóstico. Ao voltar para zero, as sobras marcadas são
+     apagadas uma única vez.
+
+**Resultado:** ~2.000 eventos/s no mesmo ambiente, cerca de 30x mais.
+
+**Próximos passos** (não implementados):
+- **Evento com defeito:** depois de N tentativas, bloquear só a entidade dele e seguir com as demais, com alerta. Hoje
+  a entrega inteira para nele.
+- **Paralelismo** por grupo de entidades (hash do `stream_id`), mantendo a ordem por entidade.
+- **Coluna `recorded_at` em `es_events`,** para medir o atraso no próprio banco do log.
+- **Métricas** OpenTelemetry: entregues/s, tamanho do lote, atraso e reentregas.
+
 ## Alternativas descartadas
 
 - **Gravar nos dois bancos na mesma requisição (dual write):** sem transação entre bancos, uma falha no meio perde histórico.
