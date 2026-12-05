@@ -49,16 +49,31 @@ internal sealed class RelationalEventLog(Func<DbConnection> connect, ISqlDialect
         }
     }
 
+    private const string InsertColumns = """
+        INSERT INTO es_events (event_id, stream_type, stream_id, version, partition_key, event_type, schema_version,
+                               data, metadata, row_image, occurred_at, performed_by, correlation_id, causation_id, source)
+        VALUES
+        """;
+
     /// <summary>INSERT em <c>es_events</c> (usado direto pelo journal no modo mesmo banco e pela entrega da outbox).</summary>
     public static Task InsertAsync(DbConnection c, DbTransaction? tx, EventRecord e, CancellationToken ct) =>
-        Db.ExecuteAsync(c, tx, """
-            INSERT INTO es_events (event_id, stream_type, stream_id, version, partition_key, event_type, schema_version,
-                                   data, metadata, row_image, occurred_at, performed_by, correlation_id, causation_id, source)
-            VALUES (@eid, @t, @id, @v, @p, @et, @sv, @data, NULL, @img, @at, @by, @corr, @cause, @src)
-            """, ct,
-            ("@eid", e.EventId.ToString("D")), ("@t", e.StreamType), ("@id", e.StreamId), ("@v", e.Version), ("@p", e.PartitionKey),
-            ("@et", e.EventType), ("@sv", e.SchemaVersion), ("@data", e.Data), ("@img", e.RowImage), ("@at", Db.ToDb(e.OccurredAt)),
-            ("@by", e.PerformedBy), ("@corr", e.CorrelationId), ("@cause", e.CausationId), ("@src", e.Source));
+        Db.ExecuteAsync(c, tx, InsertColumns + " " + Row(""), ct, Parameters(e, ""));
+
+    /// <summary>Um único INSERT com várias linhas (a entrega em lote).</summary>
+    public static Task InsertManyAsync(DbConnection c, DbTransaction? tx, IReadOnlyList<EventRecord> records, CancellationToken ct) =>
+        Db.ExecuteAsync(c, tx, InsertColumns + " " + string.Join(", ", records.Select((_, i) => Row("_" + i))), ct,
+            [.. records.SelectMany((e, i) => Parameters(e, "_" + i))]);
+
+    private static string Row(string s) =>
+        $"(@eid{s}, @t{s}, @id{s}, @v{s}, @p{s}, @et{s}, @sv{s}, @data{s}, NULL, @img{s}, @at{s}, @by{s}, @corr{s}, @cause{s}, @src{s})";
+
+    private static (string, object?)[] Parameters(EventRecord e, string s) =>
+    [
+        ("@eid" + s, e.EventId.ToString("D")), ("@t" + s, e.StreamType), ("@id" + s, e.StreamId), ("@v" + s, e.Version),
+        ("@p" + s, e.PartitionKey), ("@et" + s, e.EventType), ("@sv" + s, e.SchemaVersion), ("@data" + s, e.Data),
+        ("@img" + s, e.RowImage), ("@at" + s, Db.ToDb(e.OccurredAt)), ("@by" + s, e.PerformedBy), ("@corr" + s, e.CorrelationId),
+        ("@cause" + s, e.CausationId), ("@src" + s, e.Source),
+    ];
 
     public static string ToPayload(EventRecord record) => JsonSerializer.Serialize(record, EventJson.Options);
 
@@ -109,6 +124,15 @@ internal sealed class RelationalEventLog(Func<DbConnection> connect, ISqlDialect
                     $"O log já tem outro evento em {record.StreamType} {record.StreamId} versão {record.Version}. " +
                     "Dois bancos de estado gravando no mesmo log, ou o log foi alterado à mão.", ex);
             }
+        }
+
+        public async Task AppendBatchAsync(IReadOnlyList<EventRecord> records, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(records);
+            if (records.Count == 0) return;
+            await using var tx = await c.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+            await InsertManyAsync(c, tx, records, cancellationToken).ConfigureAwait(false);
+            await tx.CommitAsync(cancellationToken).ConfigureAwait(false);   // sem commit, o DisposeAsync desfaz
         }
 
         public ValueTask DisposeAsync() => c.DisposeAsync();

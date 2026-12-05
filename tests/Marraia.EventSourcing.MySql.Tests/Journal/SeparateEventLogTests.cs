@@ -109,18 +109,69 @@ public sealed class SeparateEventLogTests(MySqlContainerFixture mysql) : IAsyncL
     }
 
     [Fact]
-    public async Task Entrega_repetida_nao_duplica_eventos()
+    public async Task Entregue_sai_da_outbox_na_hora_por_padrao()
     {
         await CreateLogDatabaseAsync();
         await StartAsync();
         var id = await RegisterAsync(10m);
+        await AmendAsync(id, 11m, expectedVersion: 1);
         await WaitDeliveredAsync();
 
-        // Simula: entregou no log, mas o banco do estado caiu antes de marcar como entregue.
-        await ExecAsync(_state, "UPDATE es_outbox SET delivered_at = NULL");
+        Assert.Equal(0L, await ScalarAsync(_state, "SELECT COUNT(*) FROM es_outbox"));   // a outbox fica do tamanho da fila
+        Assert.Equal(2L, await ScalarAsync(_log, $"SELECT COUNT(*) FROM es_events WHERE stream_id = '{id}'"));
+    }
+
+    [Fact]
+    public async Task Com_RetainDelivered_o_entregue_fica_marcado_na_outbox()
+    {
+        await CreateLogDatabaseAsync();
+        await StartAsync(retainDelivered: TimeSpan.FromHours(1));
+        await RegisterAsync(10m);
         await WaitDeliveredAsync();
 
-        Assert.Equal(1L, await ScalarAsync(_log, $"SELECT COUNT(*) FROM es_events WHERE stream_id = '{id}'"));
+        Assert.Equal(1L, await ScalarAsync(_state, "SELECT COUNT(*) FROM es_outbox WHERE delivered_at IS NOT NULL"));
+    }
+
+    [Fact]
+    public async Task Entrega_repetida_no_meio_de_um_lote_nao_duplica_nem_perde_eventos()
+    {
+        await CreateLogDatabaseAsync();
+        await StartAsync(startDelivery: false);
+        var first = await RegisterAsync(10m);
+        await ExecAsync(_state, "CREATE TABLE outbox_copy AS SELECT * FROM es_outbox");
+
+        await StartDeliveryAsync();
+        await WaitDeliveredAsync();
+
+        // Simula: entregou no log, mas o banco do estado caiu antes de tirar da fila. O evento volta para a outbox,
+        // junto com eventos novos: o lote multi-linha falha na duplicata e a entrega repete evento a evento.
+        await ExecAsync(_state, """
+            INSERT INTO es_outbox (destination, event_id, stream_type, stream_id, version, payload, created_at, available_at)
+            SELECT destination, event_id, stream_type, stream_id, version, payload, created_at, available_at FROM outbox_copy
+            """);
+        var second = await RegisterAsync(20m);
+        await WaitDeliveredAsync();
+
+        Assert.Equal(1L, await ScalarAsync(_log, $"SELECT COUNT(*) FROM es_events WHERE stream_id = '{first}'"));
+        Assert.Equal(1L, await ScalarAsync(_log, $"SELECT COUNT(*) FROM es_events WHERE stream_id = '{second}'"));
+        Assert.Equal(0L, await ScalarAsync(_state, "SELECT COUNT(*) FROM es_outbox"));
+    }
+
+    [Fact]
+    public async Task Muitos_eventos_sao_entregues_em_lotes_em_ordem()
+    {
+        await CreateLogDatabaseAsync();
+        await StartAsync(startDelivery: false);
+        var id = await RegisterAsync(1m);
+        for (var v = 2; v <= 450; v++)   // mais de dois lotes de 200
+            await AmendAsync(id, v, expectedVersion: v - 1);
+
+        await StartDeliveryAsync();
+        await WaitDeliveredAsync();
+
+        Assert.Equal(Enumerable.Range(1, 450).Select(v => (long)v),
+            await ScalarListAsync(_log, $"SELECT version FROM es_events WHERE stream_id = '{id}' ORDER BY position"));
+        Assert.Equal(450, (await HistoryAsync(id)).Events.Count);
     }
 
     [Fact]
@@ -141,7 +192,7 @@ public sealed class SeparateEventLogTests(MySqlContainerFixture mysql) : IAsyncL
 
     // ---------------------------------------------------------------- apoio
 
-    private async Task StartAsync(bool separate = true, bool startDelivery = true)
+    private async Task StartAsync(bool separate = true, bool startDelivery = true, TimeSpan? retainDelivered = null)
     {
         var services = new ServiceCollection().AddLogging();
         services.AddEventSourcing(es =>
@@ -163,6 +214,7 @@ public sealed class SeparateEventLogTests(MySqlContainerFixture mysql) : IAsyncL
                 {
                     o.PollInterval = TimeSpan.FromMilliseconds(100);
                     o.MaxRetryDelay = TimeSpan.FromMilliseconds(300);
+                    if (retainDelivered is { } retain) o.RetainDelivered = retain;
                 });
         });
         _services = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });

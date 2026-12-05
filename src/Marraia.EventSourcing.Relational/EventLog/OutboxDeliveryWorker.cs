@@ -53,7 +53,7 @@ internal sealed partial class OutboxDeliveryWorker(
         }
     }
 
-    /// <summary>Uma rodada: entrega tudo o que está pendente, em ordem, e limpa o que já foi entregue há tempo.</summary>
+    /// <summary>Uma rodada: entrega tudo o que está pendente, em ordem e em lotes, e tira da fila o que foi entregue.</summary>
     internal async Task<int> DeliverAsync(CancellationToken ct)
     {
         await using var scope = scopes.CreateAsyncScope();
@@ -80,13 +80,33 @@ internal sealed partial class OutboxDeliveryWorker(
                     var log = scope.ServiceProvider.GetRequiredService<IEventLog>();
                     await using var writer = await log.OpenWriterAsync(ct).ConfigureAwait(false);
 
-                    foreach (var (id, payload) in batch)
+                    // Caminho rápido: o lote inteiro numa transação no log e um único comando na outbox.
+                    // Se falhar por qualquer motivo (evento já entregue, dado inválido, banco fora), repete evento a
+                    // evento: o caminho lento é idempotente e para exatamente no evento com problema.
+                    var fast = true;
+                    try
                     {
-                        current = id;
-                        await writer.AppendAsync(RelationalEventLog.FromPayload(payload), ct).ConfigureAwait(false);
-                        await Db.ExecuteAsync(c, null, "UPDATE es_outbox SET delivered_at = @at, attempts = attempts + 1, last_error = NULL WHERE id = @id", ct,
-                            ("@at", Db.ToDb(time.GetUtcNow())), ("@id", id)).ConfigureAwait(false);
-                        delivered++;
+                        await writer.AppendBatchAsync([.. batch.Select(b => RelationalEventLog.FromPayload(b.Payload))], ct).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        fast = false;
+                    }
+
+                    if (fast)
+                    {
+                        await MarkDeliveredAsync(c, batch.Select(b => b.Id).ToList(), ct).ConfigureAwait(false);
+                        delivered += batch.Count;
+                    }
+                    else
+                    {
+                        foreach (var (id, payload) in batch)
+                        {
+                            current = id;
+                            await writer.AppendAsync(RelationalEventLog.FromPayload(payload), ct).ConfigureAwait(false);
+                            await MarkDeliveredAsync(c, [id], ct).ConfigureAwait(false);
+                            delivered++;
+                        }
                     }
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
@@ -100,14 +120,31 @@ internal sealed partial class OutboxDeliveryWorker(
                 if (batch.Count < batchSize) break;
             }
 
-            await Db.ExecuteAsync(c, null, $"DELETE FROM es_outbox WHERE destination = @d AND delivered_at < @before {sql.Limit(1000)}", ct,
-                ("@d", Outbox.Destination), ("@before", Db.ToDb(time.GetUtcNow() - options.Value.RetainDelivered))).ConfigureAwait(false);
+            if (options.Value.RetainDelivered > TimeSpan.Zero)   // modo diagnóstico: entregues marcados, apagados depois
+                await Db.ExecuteAsync(c, null, $"DELETE FROM es_outbox WHERE destination = @d AND delivered_at < @before {sql.Limit(1000)}", ct,
+                    ("@d", Outbox.Destination), ("@before", Db.ToDb(time.GetUtcNow() - options.Value.RetainDelivered))).ConfigureAwait(false);
             return delivered;
         }
         finally
         {
             await sql.UnlockAsync(c, LockName, CancellationToken.None).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// Tira da fila exatamente os ids lidos, só depois do commit no log: por padrão apaga (DELETE pela chave, sem gap
+    /// lock com os INSERTs da aplicação); com <see cref="EventLogOptions.RetainDelivered"/> &gt; 0, marca como entregue.
+    /// Nunca por faixa (BETWEEN): uma transação da aplicação com id menor pode ainda não ter sido confirmada quando o
+    /// lote foi lido, e sairia da fila sem ter sido entregue. Zero linhas afetadas não é erro (reentrega).
+    /// </summary>
+    private async Task MarkDeliveredAsync(DbConnection c, IReadOnlyList<long> ids, CancellationToken ct)
+    {
+        var list = string.Join(", ", ids.Select(i => i.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+        if (options.Value.RetainDelivered <= TimeSpan.Zero)
+            await Db.ExecuteAsync(c, null, $"DELETE FROM es_outbox WHERE id IN ({list})", ct).ConfigureAwait(false);
+        else
+            await Db.ExecuteAsync(c, null, $"UPDATE es_outbox SET delivered_at = @at, attempts = attempts + 1, last_error = NULL WHERE id IN ({list})", ct,
+                ("@at", Db.ToDb(time.GetUtcNow()))).ConfigureAwait(false);
     }
 
     /// <summary>No banco do log: cria (Auto) ou valida (Validate) o schema antes da primeira entrega.</summary>

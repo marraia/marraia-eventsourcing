@@ -30,7 +30,7 @@ public sealed class MySqlEventStoreSchemaTests(MySqlContainerFixture mysql)
 
         Assert.Equal(MySqlEventStoreSchema.LatestVersion, await MySqlEventStoreSchema.GetAppliedVersionAsync(conn));
         Assert.Equal(Tables, await ListTablesAsync(conn));
-        Assert.Equal(1L, await ScalarAsync(conn, "SELECT COUNT(*) FROM es_schema_history"));
+        Assert.Equal((long)MySqlEventStoreSchema.LatestVersion, await ScalarAsync(conn, "SELECT COUNT(*) FROM es_schema_history"));
     }
 
     [Theory]
@@ -61,7 +61,7 @@ public sealed class MySqlEventStoreSchemaTests(MySqlContainerFixture mysql)
 
         await MySqlEventStoreSchema.ApplyAsync(conn, SchemaParts.StateDatabase);
         Assert.Contains("es_outbox", await ListTablesAsync(conn));
-        Assert.Equal(1L, await ScalarAsync(conn, "SELECT COUNT(*) FROM es_schema_history"));
+        Assert.Equal((long)MySqlEventStoreSchema.LatestVersion, await ScalarAsync(conn, "SELECT COUNT(*) FROM es_schema_history"));
         Assert.Equal("state,event-log,outbox", await ScalarAsync(conn, "SELECT parts FROM es_schema_history"));
     }
 

@@ -61,6 +61,12 @@ public interface IEventLogWriter : IAsyncDisposable
     /// <summary>Grava o evento; se ele já estiver lá (mesmo <c>EventId</c>), não faz nada.</summary>
     /// <exception cref="EventSourcingException">Já existe OUTRO evento nessa versão da entidade.</exception>
     Task AppendAsync(EventRecord record, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Grava vários eventos numa única transação: ou todos, ou nenhum. Caminho rápido da entrega da outbox; qualquer
+    /// erro (inclusive evento já gravado) desfaz tudo e lança, e quem chamou repete evento a evento com <see cref="AppendAsync"/>.
+    /// </summary>
+    Task AppendBatchAsync(IReadOnlyList<EventRecord> records, CancellationToken cancellationToken);
 }
 
 /// <summary>Situação da entrega para o log em outro banco.</summary>
@@ -86,8 +92,13 @@ public sealed class EventLogOptions
     /// <summary>Eventos lidos da outbox por vez. Padrão: 200.</summary>
     public int BatchSize { get; set; } = 200;
 
-    /// <summary>Por quanto tempo um evento já entregue fica na outbox antes de ser apagado. Padrão: 1 dia.</summary>
-    public TimeSpan RetainDelivered { get; set; } = TimeSpan.FromDays(1);
+    /// <summary>
+    /// Por quanto tempo um evento já entregue fica na outbox. Padrão: <see cref="TimeSpan.Zero"/>, apagado na hora da
+    /// entrega (um DELETE por lote, pela chave), o que mantém a outbox do tamanho da fila no banco da tabela. O histórico
+    /// completo já está em <c>es_events</c>. Maior que zero: marca <c>delivered_at</c> e apaga depois, só para
+    /// diagnóstico; custa cerca de 2x mais escrita e binlog no banco da tabela.
+    /// </summary>
+    public TimeSpan RetainDelivered { get; set; } = TimeSpan.Zero;
 
     /// <summary>Espera máxima entre tentativas quando o outro banco está fora. Padrão: 30 segundos.</summary>
     public TimeSpan MaxRetryDelay { get; set; } = TimeSpan.FromSeconds(30);
