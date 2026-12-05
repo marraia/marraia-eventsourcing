@@ -53,12 +53,18 @@ public abstract class JournalScenarios(MySqlContainerFixture mysql) : IAsyncLife
     protected ServiceProvider Services { get; private set; } = null!;
     protected string ConnectionString { get; private set; } = null!;
 
+    protected MySqlContainerFixture MySql { get; } = mysql;
+
     protected abstract void ConfigureProvider(IServiceCollection services, EventSourcingBuilder es, string connectionString);
+
+    /// <summary>Preparação assíncrona antes de configurar (ex.: criar o banco do log em outro banco).</summary>
+    protected virtual Task BeforeConfigureAsync() => Task.CompletedTask;
     protected abstract Task<IAppTransaction> BeginAsync(IServiceProvider scope);
 
     public async Task InitializeAsync()
     {
-        ConnectionString = mysql.ConnectionString(await mysql.CreateEmptyDatabaseAsync());
+        ConnectionString = MySql.ConnectionString(await MySql.CreateEmptyDatabaseAsync());
+        await BeforeConfigureAsync();
         await ExecAsync("""
             CREATE TABLE payments (
                 payment_id  CHAR(36)      NOT NULL PRIMARY KEY,
@@ -88,11 +94,17 @@ public abstract class JournalScenarios(MySqlContainerFixture mysql) : IAsyncLife
                   .PartitionBy(x => x.CustomerId));
         });
         Services = services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
-        foreach (var hosted in Services.GetServices<IHostedService>().Where(h => h.GetType().Name == "EventStoreStartup"))
+        // Startup (schema, validação) e os workers: com o log em outro banco, a entrega roda durante os testes.
+        foreach (var hosted in Services.GetServices<IHostedService>())
             await hosted.StartAsync(CancellationToken.None);
     }
 
-    public async Task DisposeAsync() => await Services.DisposeAsync();
+    public async Task DisposeAsync()
+    {
+        foreach (var hosted in Services.GetServices<IHostedService>())
+            await hosted.StopAsync(CancellationToken.None);
+        await Services.DisposeAsync();
+    }
 
     [Fact]
     public async Task Inclusao_e_alteracao_geram_historico_com_diff_motivo_e_decimal_exato()
@@ -347,7 +359,7 @@ public abstract class JournalScenarios(MySqlContainerFixture mysql) : IAsyncLife
 
 /// <summary>Aplicação usando MySqlConnector direto, informando a transação com IEventStoreTransaction.Enlist.</summary>
 [Collection(MySqlTestGroup.Name)]
-public sealed class JournalWithMySqlConnectorTests(MySqlContainerFixture mysql) : JournalScenarios(mysql)
+public class JournalWithMySqlConnectorTests(MySqlContainerFixture mysql) : JournalScenarios(mysql)
 {
     protected override void ConfigureProvider(IServiceCollection services, EventSourcingBuilder es, string connectionString) =>
         es.UseMySql(connectionString);
@@ -376,7 +388,7 @@ public sealed class JournalWithMySqlConnectorTests(MySqlContainerFixture mysql) 
 
 /// <summary>Aplicação usando Marraia.MySql (MySql.Data): o evento entra na transação do IUnitOfWork.</summary>
 [Collection(MySqlTestGroup.Name)]
-public sealed class JournalWithMarraiaMySqlTests(MySqlContainerFixture mysql) : JournalScenarios(mysql)
+public class JournalWithMarraiaMySqlTests(MySqlContainerFixture mysql) : JournalScenarios(mysql)
 {
     protected override void ConfigureProvider(IServiceCollection services, EventSourcingBuilder es, string connectionString)
     {
@@ -407,5 +419,35 @@ public sealed class JournalWithMarraiaMySqlTests(MySqlContainerFixture mysql) : 
             uow.Dispose();
             return ValueTask.CompletedTask;
         }
+    }
+}
+
+/// <summary>Os mesmos cenários com os eventos em OUTRO banco (outbox + entrega): o comportamento visto pela aplicação é o mesmo.</summary>
+[Collection(MySqlTestGroup.Name)]
+public sealed class JournalWithMySqlConnectorAndSeparateEventLogTests(MySqlContainerFixture mysql) : JournalWithMySqlConnectorTests(mysql)
+{
+    private string _log = null!;
+
+    protected override async Task BeforeConfigureAsync() => _log = MySql.ConnectionString(await MySql.CreateEmptyDatabaseAsync());
+
+    protected override void ConfigureProvider(IServiceCollection services, EventSourcingBuilder es, string connectionString)
+    {
+        base.ConfigureProvider(services, es, connectionString);
+        es.UseSeparateMySqlEventLog(_log, o => o.PollInterval = TimeSpan.FromMilliseconds(100));
+    }
+}
+
+/// <summary>Marraia.MySql (MySql.Data) no banco do estado e o log em outro banco MySQL.</summary>
+[Collection(MySqlTestGroup.Name)]
+public sealed class JournalWithMarraiaMySqlAndSeparateEventLogTests(MySqlContainerFixture mysql) : JournalWithMarraiaMySqlTests(mysql)
+{
+    private string _log = null!;
+
+    protected override async Task BeforeConfigureAsync() => _log = MySql.ConnectionString(await MySql.CreateEmptyDatabaseAsync());
+
+    protected override void ConfigureProvider(IServiceCollection services, EventSourcingBuilder es, string connectionString)
+    {
+        base.ConfigureProvider(services, es, connectionString);
+        es.UseSeparateMySqlEventLog(_log, o => o.PollInterval = TimeSpan.FromMilliseconds(100));
     }
 }

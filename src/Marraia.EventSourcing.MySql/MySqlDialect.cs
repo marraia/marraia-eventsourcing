@@ -97,6 +97,25 @@ public sealed class MySqlDialect : ISqlDialect
     /// <inheritdoc />
     public string Limit(int rows) => "LIMIT " + rows.ToString(CultureInfo.InvariantCulture);
 
+    /// <inheritdoc />
+    public async Task<bool> TryLockAsync(DbConnection connection, string name, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        // GET_LOCK vale para o servidor inteiro: o nome do banco entra na trava para bancos diferentes não se bloquearem.
+        await using var cmd = Command(connection, "SELECT GET_LOCK(LEFT(CONCAT(DATABASE(), ':', @t), 64), 0)", name);
+        var result = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+        return result is not null and not DBNull && Convert.ToInt64(result, CultureInfo.InvariantCulture) == 1;
+    }
+
+    /// <inheritdoc />
+    public async Task UnlockAsync(DbConnection connection, string name, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        if (connection.State != System.Data.ConnectionState.Open) return;
+        await using var cmd = Command(connection, "SELECT RELEASE_LOCK(LEFT(CONCAT(DATABASE(), ':', @t), 64))", name);
+        await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     private static DbCommand Command(DbConnection c, string sql, string table)
     {
         var cmd = c.CreateCommand();

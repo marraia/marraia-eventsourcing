@@ -29,4 +29,13 @@ public interface ISqlDialect
 
     /// <summary>Cláusula LIMIT/FETCH.</summary>
     string Limit(int rows);
+
+    /// <summary>
+    /// Tenta obter uma trava nomeada, de sessão, sem esperar (só uma instância da aplicação faz o trabalho).
+    /// O nome vale para o banco atual da conexão.
+    /// </summary>
+    Task<bool> TryLockAsync(DbConnection connection, string name, CancellationToken cancellationToken);
+
+    /// <summary>Libera a trava obtida por <see cref="TryLockAsync"/>.</summary>
+    Task UnlockAsync(DbConnection connection, string name, CancellationToken cancellationToken);
 }

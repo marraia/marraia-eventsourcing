@@ -47,6 +47,23 @@ public static class MySqlEventSourcingExtensions
         return builder;
     }
 
+    /// <summary>
+    /// Guarda os eventos em <b>outro banco MySQL</b>. O banco do estado (o da sua tabela) fica só com o controle
+    /// (<c>es_streams</c>) e a outbox (<c>es_outbox</c>); <c>es_events</c> passa a ficar no banco informado aqui.
+    /// O histórico aparece no outro banco em segundos; as consultas já incluem o que ainda está na outbox.
+    /// </summary>
+    /// <param name="builder">Configuração.</param>
+    /// <param name="connectionString">String de conexão do banco do log (MySqlConnector).</param>
+    /// <param name="configure">Intervalo, lote, retenção e reenvio.</param>
+    public static EventSourcingBuilder UseSeparateMySqlEventLog(this EventSourcingBuilder builder, string connectionString,
+        Action<Relational.EventLog.EventLogOptions>? configure = null)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
+        AddMySqlDialect(builder.Services);
+        return builder.UseSeparateEventLog(_ => new MySqlConnection(connectionString), configure);
+    }
+
     private static void AddMySqlDialect(IServiceCollection services)
     {
         services.TryAddSingleton<ISqlDialect, MySqlDialect>();

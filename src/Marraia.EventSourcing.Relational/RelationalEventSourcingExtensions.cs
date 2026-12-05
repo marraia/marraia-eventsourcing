@@ -1,6 +1,9 @@
 using Marraia.EventSourcing.DependencyInjection;
+using System.Data.Common;
 using Marraia.EventSourcing.History;
 using Marraia.EventSourcing.Journal;
+using Marraia.EventSourcing.Relational.Connections;
+using Marraia.EventSourcing.Relational.EventLog;
 using Marraia.EventSourcing.Relational.Hosting;
 using Marraia.EventSourcing.Relational.Journal;
 using Marraia.EventSourcing.Relational.Schema;
@@ -50,12 +53,44 @@ public static class RelationalEventSourcingExtensions
         return builder;
     }
 
+    /// <summary>
+    /// Guarda os eventos em <b>outro banco</b>, do mesmo tipo do banco do estado (ex.: MySQL → MySQL).
+    /// Na transação da aplicação a biblioteca grava o controle (<c>es_streams</c>) e o evento na outbox (<c>es_outbox</c>);
+    /// um worker leva os eventos para <c>es_events</c> no outro banco em segundos, em ordem e sem duplicar.
+    /// O código da aplicação (<c>RecordAsync</c>) não muda. Sem esta chamada, tudo fica no mesmo banco (padrão).
+    /// </summary>
+    /// <param name="builder">Configuração.</param>
+    /// <param name="connectionFactory">Conexão nova (fechada) para o banco do log.</param>
+    /// <param name="configure">Intervalo, lote, retenção e reenvio.</param>
+    public static EventSourcingBuilder UseSeparateEventLog(this EventSourcingBuilder builder, Func<IServiceProvider, DbConnection> connectionFactory,
+        Action<EventLogOptions>? configure = null)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentNullException.ThrowIfNull(connectionFactory);
+        AddRelationalCore(builder.Services);
+        builder.Services.Replace(ServiceDescriptor.Singleton(new EventLogPlacement(connectionFactory)));
+        if (configure is not null) builder.Services.Configure(configure);
+        return builder;
+    }
+
     private static void AddRelationalCore(IServiceCollection s)
     {
         if (s.Any(d => d.ServiceType == typeof(TableInfoCache))) return;
         s.AddSingleton<TableInfoCache>();
         s.AddOptions<RelationalEventStoreOptions>();
+        s.AddOptions<EventLogOptions>();
+        s.TryAddSingleton(EventLogPlacement.SameDatabase);
+        s.TryAddScoped<IEventLog>(sp =>
+        {
+            var placement = sp.GetRequiredService<EventLogPlacement>();
+            var dialect = sp.GetRequiredService<ISqlDialect>();
+            return placement.IsSeparate
+                ? new RelationalEventLog(() => placement.CreateSeparateConnection(sp), dialect)
+                : new RelationalEventLog(sp.GetRequiredService<IEventStoreConnections>().CreateConnection, dialect);
+        });
+        s.TryAddScoped<IEventLogStatus, RelationalEventLogStatus>();
         s.AddHostedService<EventStoreStartup>();
         s.AddHostedService<ExternalChangeWorker>();
+        s.AddHostedService<OutboxDeliveryWorker>();
     }
 }

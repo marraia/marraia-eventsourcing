@@ -3,6 +3,7 @@ using System.Data.Common;
 using System.Text.Json;
 using Marraia.EventSourcing.Events;
 using Marraia.EventSourcing.Events.Builtin;
+using Marraia.EventSourcing.Relational.EventLog;
 using Marraia.EventSourcing.Relational.Schema;
 using Marraia.EventSourcing.Serialization;
 using Marraia.EventSourcing.Text;
@@ -41,13 +42,16 @@ internal sealed class JournalEngine<TState, TKey> where TKey : notnull
     private readonly ISqlDialect _sql;
     private readonly EventTypeRegistry _registry;
     private readonly TableInfoCache _tables;
+    private readonly EventLogPlacement _placement;
 
-    public JournalEngine(JournalDefinition<TState, TKey> definition, ISqlDialect dialect, EventTypeRegistry registry, TableInfoCache tables)
+    public JournalEngine(JournalDefinition<TState, TKey> definition, ISqlDialect dialect, EventTypeRegistry registry, TableInfoCache tables,
+        EventLogPlacement placement)
     {
         _def = definition;
         _sql = dialect;
         _registry = registry;
         _tables = tables;
+        _placement = placement;
     }
 
     public JournalDefinition<TState, TKey> Definition => _def;
@@ -97,17 +101,18 @@ internal sealed class JournalEngine<TState, TKey> where TKey : notnull
         var partition = _def.Partition is null ? null : row.GetValueOrDefault(_def.Partition.Column);
         var occurredAt = Db.ToDb(metadata.OccurredAt);
 
+        var record = new EventRecord(Guid.NewGuid(), _def.StreamType, id, version, partition, info.Name, info.Version,
+            EventTypeRegistry.Serialize(domainEvent), imageJson, new DateTimeOffset(occurredAt), metadata.PerformedBy,
+            metadata.CorrelationId, metadata.CausationId, metadata.Source);
+
         try
         {
-            await Db.ExecuteAsync(c, tx, """
-                INSERT INTO es_events (event_id, stream_type, stream_id, version, partition_key, event_type, schema_version,
-                                       data, metadata, row_image, occurred_at, performed_by, correlation_id, causation_id, source)
-                VALUES (@eid, @t, @id, @v, @p, @et, @sv, @data, NULL, @img, @at, @by, @corr, @cause, @src)
-                """, ct,
-                ("@eid", Guid.NewGuid().ToString("D")), ("@t", _def.StreamType), ("@id", id), ("@v", version), ("@p", partition),
-                ("@et", info.Name), ("@sv", info.Version), ("@data", EventTypeRegistry.Serialize(domainEvent)), ("@img", imageJson),
-                ("@at", occurredAt), ("@by", metadata.PerformedBy), ("@corr", metadata.CorrelationId), ("@cause", metadata.CausationId),
-                ("@src", metadata.Source)).ConfigureAwait(false);
+            // Mesmo banco: o evento vai direto para es_events. Outro banco: vai para a outbox, na mesma transação,
+            // e o OutboxDeliveryWorker leva ao log em segundos.
+            if (_placement.IsSeparate)
+                await Outbox.EnqueueAsync(c, tx, record, ct).ConfigureAwait(false);
+            else
+                await RelationalEventLog.InsertAsync(c, tx, record, ct).ConfigureAwait(false);
 
             if (stream is null)
             {

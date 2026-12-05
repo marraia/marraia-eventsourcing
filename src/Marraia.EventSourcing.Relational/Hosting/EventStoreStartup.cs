@@ -1,5 +1,6 @@
 using System.Data.Common;
 using Marraia.EventSourcing.Relational.Connections;
+using Marraia.EventSourcing.Relational.EventLog;
 using Marraia.EventSourcing.Relational.Journal;
 using Marraia.EventSourcing.Relational.Schema;
 using Microsoft.Extensions.DependencyInjection;
@@ -19,6 +20,7 @@ internal sealed partial class EventStoreStartup(
     ISqlDialect dialect,
     TableInfoCache tables,
     IEnumerable<IJournalRegistration> journals,
+    EventLogPlacement placement,
     IOptions<RelationalEventStoreOptions> options,
     TimeProvider time,
     ILogger<EventStoreStartup> logger) : IHostedService
@@ -43,6 +45,21 @@ internal sealed partial class EventStoreStartup(
                 break;
         }
 
+        if (placement.IsSeparate)
+        {
+            await EnsureNoLocalEventsAsync(connection, cancellationToken).ConfigureAwait(false);
+            // O banco do log não segura o startup: se estiver fora, a aplicação sobe e a outbox guarda os eventos.
+            try
+            {
+                await OutboxDeliveryWorker.PrepareLogSchemaAsync(placement, schema, options.Value.SchemaMode, scope.ServiceProvider, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is DbException or EventSourcingUsageException)
+            {
+                LogLogUnavailable(logger, ex.Message);
+            }
+        }
+
         foreach (var journal in journals)
         {
             await journal.ValidateTableAsync(dialect, tables, connection, cancellationToken).ConfigureAwait(false);
@@ -56,6 +73,27 @@ internal sealed partial class EventStoreStartup(
     }
 
     public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    /// <summary>
+    /// Log em outro banco, mas com eventos ainda no banco do estado: o histórico antigo ficaria invisível.
+    /// Para trocar de modo, copie es_events para o novo banco antes (e esvazie a tabela antiga).
+    /// </summary>
+    private static async Task EnsureNoLocalEventsAsync(DbConnection connection, CancellationToken ct)
+    {
+        object? count;
+        try
+        {
+            count = await Db.ScalarAsync(connection, null, "SELECT COUNT(*) FROM es_events", ct).ConfigureAwait(false);
+        }
+        catch (DbException)
+        {
+            return;   // sem es_events no banco do estado (SchemaMode.None): nada a conferir
+        }
+        if (Convert.ToInt64(count, System.Globalization.CultureInfo.InvariantCulture) > 0)
+            throw new EventSourcingUsageException(
+                $"O log de eventos foi configurado em outro banco (UseSeparate…EventLog), mas o banco do estado ainda tem {count} eventos em es_events. " +
+                "Copie esses eventos para o banco do log e esvazie es_events no banco do estado antes de trocar de modo; senão o histórico antigo some das consultas.");
+    }
 
     private async Task<DbConnection> ConnectAsync(IEventStoreConnections connections, CancellationToken ct)
     {
@@ -79,6 +117,9 @@ internal sealed partial class EventStoreStartup(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Aguardando o banco do event store: {Reason}")]
     private static partial void LogWaiting(ILogger logger, string reason);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Banco do log de eventos indisponível no startup ({Reason}). A aplicação sobe; os eventos ficam na outbox até ele voltar.")]
+    private static partial void LogLogUnavailable(ILogger logger, string reason);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Carga inicial de {StreamType}: {Recorded} registros importados, {Failed} falhas.")]
     private static partial void LogBaseline(ILogger logger, string streamType, int recorded, int failed);
