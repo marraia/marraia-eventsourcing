@@ -1,0 +1,472 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Como usar a Marraia.EventSourcing</title>
+<style>
+  :root {
+    --bg: #fbfaf7; --surface: #ffffff; --surface-2: #f3f1ec; --text: #1f2328; --muted: #5d636b;
+    --border: #e2ded6; --accent: #2f5bd3; --accent-soft: #e8eefc;
+    --ok: #1f7a4d; --ok-soft: #e3f4ea; --warn: #9a6200; --warn-soft: #fbf0d9;
+    --bad: #b3261e; --bad-soft: #fbe4e2; --info: #6b3fb5; --info-soft: #efe8fa;
+    --code-bg: #f5f3ee;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #15171a; --surface: #1d2024; --surface-2: #24282d; --text: #e6e6e3; --muted: #a0a6ad;
+      --border: #33383e; --accent: #8aa8ff; --accent-soft: #1f2a45;
+      --ok: #6fd3a0; --ok-soft: #173326; --warn: #f0c068; --warn-soft: #3a2e14;
+      --bad: #ff8f86; --bad-soft: #3d1c1a; --info: #c3a6ff; --info-soft: #2c2240;
+      --code-bg: #1a1c20;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.65 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  .layout { display: grid; grid-template-columns: 250px minmax(0, 1fr); max-width: 1180px; margin: 0 auto; }
+  nav {
+    position: sticky; top: 0; align-self: start; height: 100vh; overflow-y: auto;
+    padding: 32px 16px 32px 24px; border-right: 1px solid var(--border); font-size: 14px;
+  }
+  nav .brand { font-weight: 700; margin-bottom: 16px; font-size: 15px; }
+  nav ol { list-style: none; padding: 0; margin: 0; counter-reset: s; }
+  nav li { counter-increment: s; }
+  nav a { display: block; padding: 5px 8px; border-radius: 6px; color: var(--muted); text-decoration: none; }
+  nav a::before { content: counter(s) ". "; opacity: .6; }
+  nav a:hover { background: var(--surface-2); color: var(--text); }
+  main { padding: 40px 48px 80px; min-width: 0; }
+  @media (max-width: 900px) {
+    .layout { grid-template-columns: 1fr; }
+    nav { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--border); }
+    main { padding: 24px 20px 60px; }
+  }
+  h1 { font-size: 34px; line-height: 1.2; margin: 0 0 12px; letter-spacing: -.02em; }
+  h2 { font-size: 24px; margin: 56px 0 14px; padding-top: 8px; letter-spacing: -.01em; scroll-margin-top: 16px; }
+  h3 { font-size: 18px; margin: 28px 0 8px; }
+  p { margin: 10px 0; }
+  .lead { font-size: 18px; color: var(--muted); max-width: 760px; }
+  a { color: var(--accent); }
+  code { font: 13.5px/1.5 ui-monospace, "Cascadia Code", Consolas, monospace; background: var(--code-bg);
+         padding: 1px 5px; border-radius: 4px; border: 1px solid var(--border); }
+  pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px;
+        overflow-x: auto; margin: 12px 0; }
+  pre code { background: none; border: 0; padding: 0; font-size: 13px; }
+  .c { color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 14.5px; background: var(--surface);
+          border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { background: var(--surface-2); font-weight: 600; font-size: 13.5px; }
+  tr:last-child td { border-bottom: 0; }
+  .callout { border-left: 4px solid var(--accent); background: var(--accent-soft); padding: 12px 16px;
+             border-radius: 0 10px 10px 0; margin: 16px 0; }
+  .callout.warn { border-color: var(--warn); background: var(--warn-soft); }
+  .callout strong:first-child { display: block; margin-bottom: 2px; }
+  .tag { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px;
+         white-space: nowrap; }
+  .t-reg { background: var(--ok-soft); color: var(--ok); }
+  .t-amd { background: var(--warn-soft); color: var(--warn); }
+  .t-del { background: var(--bad-soft); color: var(--bad); }
+  .t-res { background: var(--info-soft); color: var(--info); }
+
+  /* CRUD vs ES */
+  .versus { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 18px 0; }
+  @media (max-width: 720px) { .versus { grid-template-columns: 1fr; } }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; }
+  .card h4 { margin: 0 0 10px; font-size: 15px; }
+  .row { display: flex; gap: 10px; align-items: baseline; padding: 6px 0; border-bottom: 1px dashed var(--border);
+         font-size: 14px; }
+  .row:last-child { border-bottom: 0; }
+  .row .k { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; color: var(--muted); min-width: 62px; }
+  .gone { text-decoration: line-through; color: var(--muted); }
+  .verdict { margin-top: 10px; font-size: 13.5px; font-weight: 600; }
+  .verdict.bad { color: var(--bad); } .verdict.ok { color: var(--ok); }
+
+  /* Timeline */
+  .timeline { position: relative; margin: 20px 0 8px; padding-left: 28px; }
+  .timeline::before { content: ""; position: absolute; left: 9px; top: 6px; bottom: 6px; width: 2px; background: var(--border); }
+  .ev { position: relative; background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+        padding: 12px 16px; margin-bottom: 14px; }
+  .ev::before { content: ""; position: absolute; left: -25px; top: 16px; width: 12px; height: 12px; border-radius: 50%;
+                background: var(--surface); border: 3px solid var(--accent); }
+  .ev.reg::before { border-color: var(--ok); } .ev.amd::before { border-color: var(--warn); }
+  .ev.del::before { border-color: var(--bad); }
+  .ev-head { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; font-size: 14px; }
+  .ev-head .v { font-weight: 700; }
+  .ev-head .meta { color: var(--muted); font-size: 13px; }
+  .ev-reason { font-size: 13.5px; margin-top: 6px; color: var(--muted); }
+  .ev-reason b { color: var(--text); font-weight: 600; }
+  .state { margin-top: 8px; font-size: 13.5px; }
+  .changes { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; }
+  .chg { font: 12.5px/1.4 ui-monospace, Consolas, monospace; background: var(--surface-2); border: 1px solid var(--border);
+         border-radius: 6px; padding: 3px 8px; }
+  .chg .from { color: var(--bad); } .chg .to { color: var(--ok); font-weight: 600; }
+
+  /* Steps */
+  .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 16px 0; }
+  @media (max-width: 760px) { .steps { grid-template-columns: 1fr; } }
+  .step { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+  .step .n { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%;
+             background: var(--accent); color: var(--bg); font-weight: 700; font-size: 13px; margin-bottom: 6px; }
+  .step h4 { margin: 2px 0 4px; font-size: 15px; }
+  .step p { margin: 0; font-size: 14px; color: var(--muted); }
+
+  /* Flow */
+  .flow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 14px 0; font-size: 14px; }
+  .flow .box { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 7px 12px; }
+  .flow .box small { display: block; color: var(--muted); font-size: 12px; font-family: ui-monospace, Consolas, monospace; }
+  .flow .arrow { color: var(--muted); }
+  .flow .box.store { border-color: var(--accent); background: var(--accent-soft); }
+
+  .qa td:first-child { font-weight: 600; }
+
+  /* MySQL + MongoDB */
+  .db { display: inline-block; font-size: 12px; font-weight: 700; padding: 1px 8px; border-radius: 6px; white-space: nowrap; }
+  .db-mysql { background: #e6f0f7; color: #00618a; }
+  .db-mongo { background: #e3f4ea; color: #1f7a4d; }
+  @media (prefers-color-scheme: dark) { .db-mysql { background: #12303f; color: #7cc7ea; } .db-mongo { background: #173326; color: #6fd3a0; } }
+  .arch { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; margin: 16px 0 8px; }
+  .arch-node { flex: 1 1 120px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;
+               font-weight: 600; font-size: 14px; display: grid; align-content: center; text-align: center; }
+  .arch-node small { display: block; font-weight: 400; color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .arch-node.mongo { border: 2px solid #1f7a4d; background: var(--ok-soft); }
+  .arch-node.mysql { border: 2px solid #00618a; background: #e6f0f7; }
+  @media (prefers-color-scheme: dark) { .arch-node.mongo { border-color: #6fd3a0; } .arch-node.mysql { border-color: #7cc7ea; background: #12303f; } }
+  .arch-arrow { display: grid; place-items: center; color: var(--muted); font-size: 18px; }
+  .arch-reads { display: flex; flex-wrap: wrap; gap: 8px 24px; font-size: 14px; color: var(--muted); margin-bottom: 12px; }
+  .callout.bad { border-color: var(--bad); background: var(--bad-soft); }
+  footer { margin-top: 64px; color: var(--muted); font-size: 13px; border-top: 1px solid var(--border); padding-top: 16px; }
+</style>
+</head>
+<body>
+<div class="layout">
+<nav>
+  <div class="brand">Marraia.EventSourcing · Guia</div>
+  <ol>
+    <li><a href="#s1">1. Conceitos comuns aos dois modos</a></li>
+    <li><a href="#s2">2. Modo Event Sourcing</a></li>
+    <li><a href="#s3">3. Modo Histórico de eventos</a></li>
+    <li><a href="#s4">4. Histórico, comparação e auditoria (os dois modos)</a></li>
+    <li><a href="#s5">5. Banco de dados e GMUD</a></li>
+    <li><a href="#s6">6. Usando com Marraia.MySql</a></li>
+    <li><a href="#s7">7. Testes</a></li>
+  </ol>
+</nav>
+<main>
+  <h1>Como usar a Marraia.EventSourcing</h1>
+<div class="callout"><p><strong>Estado:</strong> guia da <strong>API planejada para o MVP</strong>. A biblioteca está na Fase 0 (estrutura, formato JSON e schema); os exemplos abaixo mostram como ela será usada e servem de especificação. Nomes podem mudar até a versão 1.0.</p></div>
+<p>A biblioteca tem <strong>dois modos</strong>, sobre o mesmo núcleo. Escolha por entidade, não por sistema: os dois podem conviver na mesma aplicação.</p>
+<table>
+<tr><th></th><th><strong>Event Sourcing</strong></th><th><strong>Histórico de eventos</strong></th></tr>
+<tr><td>Para quê</td><td>entidade nova, sem tabela legada</td><td>entidade que <strong>já tem uma tabela</strong> da qual outros processos dependem</td></tr>
+<tr><td>Fonte da verdade do estado</td><td><strong>os eventos</strong></td><td><strong>a tabela</strong></td></tr>
+<tr><td>Fonte da verdade do histórico</td><td>os eventos</td><td>os eventos</td></tr>
+<tr><td>A tabela muda de estrutura?</td><td>a tabela de estado é criada e gerida pela biblioteca</td><td><strong>nunca</strong>: a biblioteca só lê e grava as colunas mapeadas</td></tr>
+<tr><td>Quem grava o estado</td><td>a biblioteca (projeção dos eventos)</td><td><strong>o seu sistema</strong> (estilo B) ou a biblioteca (estilo A)</td></tr>
+<tr><td>Exclusão</td><td>um evento; o estado deixa de mostrar o registro</td><td>DELETE físico ou lógico <strong>na sua tabela</strong>, como hoje</td></tr>
+<tr><td>Mudanças feitas direto no banco</td><td>não existem (só a biblioteca grava)</td><td>detectadas e registradas como "fora do sistema"</td></tr>
+<tr><td>Histórico, comparação, viagem no tempo, auditoria</td><td>sim</td><td>sim</td></tr>
+<tr><td>É Event Sourcing de verdade?</td><td><strong>sim</strong></td><td>não: é um <strong>histórico de eventos de domínio</strong> ao lado do estado</td></tr>
+</table>
+<p><strong>Como escolher:</strong></p>
+<pre><code>A entidade já existe numa tabela que outros processos leem ou gravam?
+├── sim → Histórico de eventos
+│         ├── quer manter seu repositório e suas regras como estão? → estilo B (RecordAsync)   ← caso mais comum
+│         └── quer levar as regras para um agregado?               → estilo A (repositório da biblioteca)
+└── não → Event Sourcing</code></pre>
+<p>---</p>
+<h2 id="s1">1. Conceitos comuns aos dois modos</h2>
+<h3>1.1 Eventos</h3>
+<p>Um evento é um fato que <strong>já aconteceu</strong>, com nome no passado e com a intenção de negócio:</p>
+<pre><code>using Marraia.EventSourcing.Events;
+
+[EventType("payment-amended", Kind = ChangeKind.Amended)]
+public sealed record PaymentAmended(string Reason) : IDomainEvent, IHasReason;</code></pre>
+<ul>
+<li><strong><code>[EventType("nome")]</code><strong> é o nome gravado no banco. Ele </strong>nunca muda</strong>, mesmo que a classe C# mude de nome ou de namespace. Use kebab-case: <code>payment-amended</code>.</li>
+<li><strong><code>Kind</code></strong> diz como o evento aparece no histórico e na auditoria: <code>Created</code>, <code>Amended</code>, <code>Deleted</code>, <code>Restored</code>, <code>Imported</code> ou <code>Other</code>.</li>
+<li><strong><code>IHasReason</code></strong> faz o motivo aparecer no histórico.</li>
+<li>O id da entidade <strong>não precisa</strong> estar no evento: ele vai no envelope (<code>stream_id</code>).</li>
+<li>Se o formato do evento mudar no futuro, use <code>Version = 2</code> e um <em>upcaster</em> (v1). O evento gravado nunca é reescrito.</li>
+</ul>
+<h3>1.2 Envelope e metadados</h3>
+<p>Cada evento é gravado com dados que você <strong>não</strong> precisa passar:</p>
+<table>
+<tr><th>Campo</th><th>De onde vem</th></tr>
+<tr><td><code>stream_type</code> + <code>stream_id</code></td><td>o tipo registrado (<code>"payment"</code>) e o id da entidade</td></tr>
+<tr><td><code>version</code></td><td>1, 2, 3… por entidade, sem buracos</td></tr>
+<tr><td><code>occurred_at</code></td><td><code>TimeProvider</code> (UTC, microssegundos)</td></tr>
+<tr><td><code>performed_by</code></td><td>o usuário autenticado (<code>ClaimsPrincipal</code>), via <code>Marraia.EventSourcing.AspNetCore</code></td></tr>
+<tr><td><code>correlation_id</code></td><td>o trace da requisição</td></tr>
+<tr><td><code>source</code></td><td><code>api</code>, <code>import</code>, <code>legacy</code> ou o valor que você definir</td></tr>
+</table>
+<p>Em workers e jobs, sem <code>HttpContext</code>:</p>
+<pre><code>using (metadata.BeginScope(performedBy: "job-fechamento-mensal"))
+{
+    // gravações aqui saem com esse autor
+}</code></pre>
+<h3>1.3 Estado (<code>TState</code>)</h3>
+<p>O <strong>estado</strong> é um <code>record</code> com os campos que aparecem no histórico e na comparação de versões:</p>
+<pre><code>public sealed record PaymentState(
+    Guid PaymentId, Guid CustomerId, decimal Amount, string Currency,
+    DateOnly PaymentDate, PaymentMethod Method, string? Description);</code></pre>
+<p>No Histórico de eventos ele espelha as colunas mapeadas da tabela; no Event Sourcing é o que o agregado expõe em <code>ToState()</code>.</p>
+<h3>1.4 Registro na injeção de dependência</h3>
+<pre><code>builder.Services.AddEventSourcing(es =&gt; es
+    .UseMySql(builder.Configuration.GetConnectionString("Main")!)
+    .AddEventTypesFromAssemblyContaining&lt;PaymentAmended&gt;()
+    // ... entidades (seções 2 e 3)
+);</code></pre>
+<p><code>AddEventTypesFromAssemblyContaining</code> registra todos os eventos com <code>[EventType]</code> do assembly. O startup falha se houver evento sem o atributo, nome repetido ou upcaster faltando: erro de configuração aparece no deploy, não em produção.</p>
+<p>---</p>
+<h2 id="s2">2. Modo Event Sourcing</h2>
+<p>Os eventos <strong>são</strong> a entidade. O estado atual é calculado a partir deles e, se você quiser uma tabela para consultas, ela é uma <strong>projeção</strong> que a biblioteca cria e pode reconstruir a qualquer momento.</p>
+<h3>2.1 O agregado</h3>
+<pre><code>public sealed class Invoice : AggregateRoot&lt;Guid&gt;, IHasState&lt;InvoiceState&gt;
+{
+    public Guid CustomerId { get; private set; }
+    public decimal Total { get; private set; }
+    public InvoiceStatus Status { get; private set; }
+
+    // Comandos: validam as regras e emitem eventos. Nunca alteram o estado diretamente.
+    public static Invoice Issue(Guid id, Guid customerId, decimal total)
+    {
+        if (total &lt;= 0) throw new DomainException("Total precisa ser positivo.");
+        var invoice = new Invoice();
+        invoice.Raise(new InvoiceIssued(id, customerId, total));
+        return invoice;
+    }
+
+    public void Cancel(string reason)
+    {
+        if (Status == InvoiceStatus.Cancelled) throw new DomainException("Fatura já cancelada.");
+        Raise(new InvoiceCancelled(reason));
+    }
+
+    // When: só aplica o fato. Sem validação, sem DateTime.Now, sem efeitos colaterais.
+    protected override void When(IDomainEvent e)
+    {
+        switch (e)
+        {
+            case InvoiceIssued x: Id = x.InvoiceId; CustomerId = x.CustomerId; Total = x.Total; Status = InvoiceStatus.Open; break;
+            case InvoiceCancelled: Status = InvoiceStatus.Cancelled; break;
+        }
+    }
+
+    public InvoiceState ToState() =&gt; new(Id, CustomerId, Total, Status);
+}</code></pre>
+<p>A regra de ouro: <strong>o comando decide, o <code>When</code> aplica.</strong> O <code>When</code> roda de novo toda vez que a entidade é lida, então ele não pode ter lógica que dependa do momento ou falhar.</p>
+<h3>2.2 Configuração</h3>
+<pre><code>es.AddEventSourced&lt;Invoice, Guid&gt;("invoice", s =&gt; s
+    .PartitionBy(i =&gt; i.CustomerId)                   // agrupa a auditoria por cliente
+    .ProjectState&lt;InvoiceState&gt;("invoice_state")      // opcional: tabela de leitura, criada pela biblioteca
+    .Project&lt;InvoiceSummaryProjection&gt;()              // opcional: projeção própria, na mesma transação
+    .ProjectAsync&lt;RevenueByDayProjection&gt;());         // opcional (v1): projeção em segundo plano</code></pre>
+<p>Sem nenhuma projeção, o estado vem só da leitura dos eventos, o que basta para muitos casos.</p>
+<h3>2.3 Comandos</h3>
+<pre><code>public sealed class CancelInvoiceHandler(IAggregateRepository&lt;Invoice, Guid&gt; invoices)
+{
+    public Task Handle(CancelInvoice cmd, CancellationToken ct) =&gt;
+        invoices.UpdateAsync(cmd.InvoiceId,
+            invoice =&gt; invoice.Cancel(cmd.Reason),
+            ExpectedVersion.Exact(cmd.ExpectedVersion), ct);
+}
+
+// criação
+await invoices.CreateAsync(Invoice.Issue(Guid.NewGuid(), customerId, 150.00m), ct);</code></pre>
+<p>Numa única transação, o <code>UpdateAsync</code>:</p>
+<ol>
+<li>lê os eventos e reconstrói a fatura;</li>
+<li>confere a versão esperada (outro usuário alterou antes? → <code>ConcurrencyException</code>, que vira <strong>409</strong>);</li>
+<li>executa o comando;</li>
+<li>grava os novos eventos e atualiza as projeções inline.</li>
+</ol>
+<p>Se qualquer passo falhar, nada é gravado.</p>
+<h3>2.4 Projeções</h3>
+<pre><code>public sealed class InvoiceSummaryProjection : IRelationalInlineProjection&lt;Invoice&gt;
+{
+    public async Task ApplyAsync(RelationalProjectionContext ctx, Invoice invoice,
+                                 IReadOnlyList&lt;StoredEvent&gt; events, CancellationToken ct)
+    {
+        // ctx.Connection e ctx.Transaction: a mesma transação dos eventos
+    }
+}</code></pre>
+<table>
+<tr><th></th><th>Inline (<code>Project</code>)</th><th>Em segundo plano (<code>ProjectAsync</code>, v1)</th></tr>
+<tr><td>Atualização</td><td>na mesma transação</td><td>segundos depois</td></tr>
+<tr><td>Abrange</td><td>uma entidade por vez</td><td>qualquer conjunto de entidades e eventos</td></tr>
+<tr><td>Custo</td><td>aumenta o tempo do comando</td><td>não afeta o comando</td></tr>
+<tr><td>Reconstrução</td><td><code>ProjectState</code>: sim</td><td>sim</td></tr>
+</table>
+<p>Projeção <strong>nunca</strong> é usada para validar regra de negócio; a regra fica no agregado.</p>
+<h3>2.5 Exclusão</h3>
+<p>Em Event Sourcing nada é apagado: a exclusão é um evento (<code>InvoiceDeleted</code>, <code>Kind = Deleted</code>). A projeção deixa de mostrar o registro, e restaurar é outro evento. O histórico completo continua disponível.</p>
+<p>---</p>
+<h2 id="s3">3. Modo Histórico de eventos</h2>
+<p>A tabela continua sendo a verdade do estado e <strong>não muda de estrutura</strong>. A biblioteca grava, ao lado dela, um evento para cada mudança, com intenção, autor, motivo e o estado depois da mudança.</p>
+<h3>3.1 O que a biblioteca cria no seu banco</h3>
+<p>Só tabelas novas, com prefixo <code>es_</code> (o script vem pronto para a GMUD, seção 5):</p>
+<table>
+<tr><th>Tabela</th><th>Para quê</th></tr>
+<tr><td><code>es_events</code></td><td>os eventos (o histórico)</td></tr>
+<tr><td><code>es_streams</code></td><td>controle por registro: versão atual, situação, impressão digital da linha</td></tr>
+<tr><td><code>es_outbox</code></td><td>eventos a enviar, quando o histórico fica em outro banco (seção 3.8)</td></tr>
+<tr><td><code>es_settings</code>, <code>es_schema_history</code></td><td>controle interno</td></tr>
+</table>
+<p>A sua tabela (<code>payments</code>) só recebe <code>SELECT</code>, e <code>INSERT</code>/<code>UPDATE</code>/<code>DELETE</code> apenas no estilo A.</p>
+<h3>3.2 Configuração</h3>
+<pre><code>es.AddEventJournal&lt;PaymentState, Guid&gt;("payment", j =&gt; j
+    .PartitionBy(p =&gt; p.CustomerId)
+    .Table("payments", t =&gt; t
+        .Key(x =&gt; x.PaymentId, "payment_id")                 // PK GUID com índice, ou AUTO_INCREMENT
+        .Column(x =&gt; x.CustomerId, "customer_id")
+        .Column(x =&gt; x.Amount, "amount")
+        .Column(x =&gt; x.Currency, "currency")
+        .Column(x =&gt; x.PaymentDate, "payment_date")
+        .Column(x =&gt; x.Method, "method", ColumnConverter.EnumAsString)
+        .Column(x =&gt; x.Description, "description")
+        .OnDelete(DeleteMode.Physical))                       // ou .Logical("deleted_at", "deleted_by")
+    .DetectExternalChanges(every: TimeSpan.FromMinutes(1))); // reconciliação com o legado</code></pre>
+<ul>
+<li><strong>Colunas não mapeadas</strong> (como <code>cost_center</code>) não entram no histórico de campos, mas são preservadas na cópia da linha e voltam ao restaurar.</li>
+<li>No startup, a biblioteca valida a tabela (colunas, tipos, chave) <strong>sem alterar nada</strong>. Coluna <code>NOT NULL</code> não mapeada e sem default derruba o startup, porque a restauração não conseguiria recriar a linha; resolva com <code>.DefaultFor("coluna", valor)</code>.</li>
+</ul>
+<h3>3.3 Estilo B: o seu repositório + <code>RecordAsync</code> (recomendado para sistemas existentes)</h3>
+<p>O sistema continua gravando a tabela como sempre. A única mudança é <strong>registrar o evento dentro da mesma transação</strong>.</p>
+<pre><code>public sealed class AmendPaymentHandler(
+    IUnitOfWork unitOfWork,                          // Marraia.MySql, como hoje
+    IPaymentRepository paymentRepository,            // seu repositório, como hoje
+    IEventJournal&lt;PaymentState, Guid&gt; journal)       // Marraia.EventSourcing
+{
+    public async Task Handle(AmendPayment cmd, CancellationToken ct)
+    {
+        using var uow = unitOfWork.BeginTransaction();
+
+        await paymentRepository.UpdateAsync(cmd.PaymentId, cmd.Amount, cmd.Description);
+        await journal.RecordAsync(cmd.PaymentId, new PaymentAmended(cmd.Reason), ct);
+
+        uow.Commit();                                // tabela + evento: tudo ou nada
+    }
+}</code></pre>
+<p>Você passa <strong>só o evento</strong>. Dentro da mesma transação, a biblioteca:</p>
+<ol>
+<li>trava o registro de controle da entidade (<code>es_streams</code>), garantindo a ordem dos eventos;</li>
+<li>lê a linha da tabela, já com a sua alteração (mesma conexão);</li>
+<li>monta o estado depois da mudança, a cópia da linha e a impressão digital;</li>
+<li>grava o evento com a próxima versão.</li>
+</ol>
+<p><strong>As regras de cada operação:</strong></p>
+<table>
+<tr><th>Operação</th><th>Ordem dentro da transação</th></tr>
+<tr><td>Inclusão</td><td><code>INSERT</code> → <code>RecordAsync(id, new PaymentRegistered(...))</code>. Com <code>AUTO_INCREMENT</code>, use o id que o seu repositório recebeu</td></tr>
+<tr><td>Alteração</td><td><code>UPDATE</code> → <code>RecordAsync(id, new PaymentAmended(motivo))</code></td></tr>
+<tr><td>Exclusão</td><td><strong><code>RecordAsync(id, new PaymentDeleted(motivo))</code> → <code>DELETE</code><strong>. O evento vem </strong>antes</strong>, porque a biblioteca precisa ler a linha para guardar a cópia; depois do DELETE ela não existe mais (a biblioteca recusa e avisa)</td></tr>
+<tr><td>Restauração</td><td><code>var row = await journal.GetLastRowAsync(id)</code> → seu <code>INSERT</code> com esses dados → <code>RecordAsync(id, new PaymentRestored(motivo))</code>. Ou, para recriar a linha idêntica, <code>journal.RestoreRowAsync(id, new PaymentRestored(motivo))</code></td></tr>
+</table>
+<p><strong>Três regras que garantem o histórico:</strong></p>
+<ol>
+<li><strong><code>RecordAsync</code> sempre dentro da transação, antes do <code>Commit</code>.<strong> Depois do commit é <em>dual write</em>: a tabela muda, o evento pode falhar e a mudança some do histórico. Sem transação aberta, a biblioteca </strong>recusa</strong> (padrão).</li>
+<li><strong>Toda gravação na tabela precisa de um <code>RecordAsync</code>.</strong> O que escapar será pego pela reconciliação como "alterado fora do sistema", mas sem o motivo e com a hora da detecção.</li>
+<li><strong>A concorrência entre usuários continua sendo do seu sistema.</strong> A biblioteca só garante a ordem dos eventos.</li>
+</ol>
+<p><strong>Mudança do legado logo antes da sua.</strong> Se outro processo alterou a linha e o seu sistema alterar de novo antes da reconciliação, as duas mudanças viram um só evento. Para separar, chame antes de alterar (opcional):</p>
+<pre><code>await journal.SyncAsync(cmd.PaymentId, ct);   // registra antes a mudança externa, se houver</code></pre>
+<h3>3.4 Estilo A: o repositório da biblioteca</h3>
+<p>Para quem quer as regras num agregado, sem escrever o SQL da tabela:</p>
+<pre><code>es.AddEventJournal&lt;PaymentState, Guid&gt;("payment", j =&gt; j
+    .Table("payments", t =&gt; { /* mesmo mapeamento */ })
+    .WithAggregate&lt;Payment&gt;());                     // habilita IAggregateRepository&lt;Payment, Guid&gt;
+
+await payments.UpdateAsync(id, p =&gt; p.Amend(details, reason), ExpectedVersion.Exact(v), ct);</code></pre>
+<p>Aqui a biblioteca grava a tabela (só as colunas mapeadas) e o evento, na mesma transação. Antes do comando, ela registra qualquer mudança feita por fora e, se você estava editando a versão antiga, responde <strong>409</strong>. É o que a POC faz hoje. O agregado precisa implementar <code>ITrackExternalChanges&lt;PaymentState&gt;</code> para dizer quais eventos representam mudanças feitas por fora.</p>
+<h3>3.5 Mudanças feitas direto no banco</h3>
+<p>Processos que gravam a tabela sem passar pela biblioteca são detectados pela <strong>impressão digital</strong> de cada linha:</p>
+<table>
+<tr><th>O que o legado fez</th><th>Evento registrado (definido por você)</th></tr>
+<tr><td>alterou uma linha</td><td><code>PaymentChangedOutsideSystem</code></td></tr>
+<tr><td>apagou uma linha</td><td><code>PaymentDeletedOutsideSystem</code></td></tr>
+<tr><td>incluiu uma linha</td><td><code>PaymentRegisteredOutsideSystem</code></td></tr>
+</table>
+<p>Esses eventos saem com <code>source = legacy</code> e autor <code>legacy-system</code>. Limites: alterações dentro do mesmo intervalo viram uma só, a hora é a da detecção, e não há motivo. Para volume grande ou necessidade de cada alteração, a captura pode ser trocada pelo <strong>Google Datastream</strong> (v2) sem mudar os eventos.</p>
+<h3>3.6 Carga inicial</h3>
+<p>As linhas que já existem quando a biblioteca entra em produção não têm histórico. Antes do go-live:</p>
+<pre><code>await baseline.ImportAsync&lt;PaymentState&gt;(ct);   // um evento Imported por linha; idempotente e retomável</code></pre>
+<p>O startup recusa subir o modo Histórico de eventos sem a carga inicial concluída.</p>
+<h3>3.7 Quando é melhor usar o modo Event Sourcing</h3>
+<p>O Histórico de eventos não reconstrói a tabela a partir dos eventos, e um <code>RecordAsync</code> esquecido só é percebido pela reconciliação. Quando <strong>todas</strong> as gravações de uma entidade passarem pela biblioteca, ela pode evoluir <strong>sem migrar eventos</strong>:</p>
+<ol>
+<li>estilo B → estilo A (<code>.WithAggregate&lt;Payment&gt;()</code>);</li>
+<li>desligar o legado → <code>.TrustNoExternalWriters()</code> (sem reconciliação);</li>
+<li>Event Sourcing: a tabela vira uma projeção reconstruível.</li>
+</ol>
+<h3>3.8 Histórico em outro banco</h3>
+<p>O estado pode estar num banco e o histórico em outro (por exemplo, a tabela no MySQL e os eventos no Mongo):</p>
+<pre><code>es.UseStateStore(s =&gt; s.UseMarraiaMySql())                // onde está a tabela: controle e outbox ficam aqui
+  .UseEventLog(l =&gt; l.UseMongoDb(mongoConnectionString)); // onde fica o histórico</code></pre>
+<p>O seu código <strong>não muda</strong>: o <code>RecordAsync</code> grava o evento na <code>es_outbox</code>, dentro da sua transação no MySQL, e um worker da biblioteca o leva ao outro banco em segundos. O que muda:</p>
+<ul>
+<li>o histórico aparece com alguns segundos de atraso;</li>
+<li>a restauração usa a cópia da linha guardada no controle até o evento ser entregue;</li>
+<li>o controle e a outbox <strong>sempre</strong> ficam no banco do estado, porque precisam estar na mesma transação que a tabela.</li>
+</ul>
+<table>
+<tr><th>Estado</th><th>Histórico</th><th>Disponível em</th></tr>
+<tr><td>MySQL</td><td>MySQL</td><td>MVP (mesma transação)</td></tr>
+<tr><td>MySQL</td><td>Mongo, Postgres</td><td>v1/v2 (outbox)</td></tr>
+<tr><td>Mongo</td><td>Mongo</td><td>v2 (mesma transação, replica set)</td></tr>
+<tr><td>Mongo</td><td>MySQL</td><td>v2 (outbox)</td></tr>
+</table>
+<p>---</p>
+<h2 id="s4">4. Histórico, comparação e auditoria (os dois modos)</h2>
+<pre><code>var history = await histories.GetAsync&lt;PaymentState, Guid&gt;("payment", paymentId, ct);
+
+history.Entries;        // versão, tipo, origem, quando, quem, motivo e campos alterados (de → para)
+history.AtVersion(3);   // o estado como estava na versão 3
+history.Diff(2, 5);     // o que mudou entre duas versões quaisquer
+
+var audit   = await audits.ByPartitionAsync("payment", customerId, from, to, ct);  // tudo de um cliente
+var deleted = await audits.DeletedAsync("payment", customerId, ct);                // excluídos, com a última versão</code></pre>
+<p>Os nomes dos campos no histórico vêm da coluna mapeada ou de <code>[AuditName("valor")]</code>; <code>[AuditIgnore]</code> esconde um campo.</p>
+<p>Com o pacote <code>Marraia.EventSourcing.AspNetCore</code>, os endpoints prontos:</p>
+<pre><code>app.MapHistoryEndpoints&lt;PaymentState, Guid&gt;("payment", "/payments");   // /payments/{id}/history, /compare, ?version=</code></pre>
+<p>---</p>
+<h2 id="s5">5. Banco de dados e GMUD</h2>
+<ul>
+<li>Em produção a biblioteca <strong>nunca cria tabelas</strong>: ela valida no startup e falha se faltar algo.</li>
+<li>O script para a GMUD é gerado pela própria biblioteca:</li>
+</ul>
+<pre><code>var sql = MySqlEventStoreSchema.GenerateScript(fromVersion: 0);   // versão já aplicada no banco → script incremental
+File.WriteAllText("gmud-event-store.sql", sql);</code></pre>
+<ul>
+<li>As tabelas <code>es_events</code> já nascem com chaves compatíveis com <strong>particionamento por entidade</strong>. Para volume grande, o script gerado pode incluir <code>PARTITION BY KEY(stream_id)</code> sem mudar as chaves.</li>
+<li>Usuário do banco: a biblioteca precisa de <code>SELECT, INSERT, UPDATE, DELETE</code> nas tabelas <code>es_*</code> e, no Histórico de eventos, de <code>SELECT</code> na sua tabela (mais <code>INSERT, UPDATE, DELETE</code> no estilo A). <code>es_events</code> só recebe <code>INSERT</code>.</li>
+</ul>
+<h2 id="s6">6. Usando com Marraia.MySql</h2>
+<p>Com o pacote ponte <code>Marraia.EventSourcing.MarraiaMySql</code>, a biblioteca usa a sua <code>IDbConnectionFactory</code> e entra na transação aberta pelo <code>IUnitOfWork</code>:</p>
+<pre><code>builder.Services.AddMySql(connectionString);                       // Marraia.MySql, como hoje
+builder.Services.AddEventSourcing(es =&gt; es
+    .UseMySql(mysql =&gt; mysql.UseMarraiaMySql())                    // conexão e transação do Marraia.MySql
+    .AddEventTypesFromAssemblyContaining&lt;PaymentAmended&gt;()
+    .AddEventJournal&lt;PaymentState, Guid&gt;("payment", j =&gt; j.Table("payments", t =&gt; { /* ... */ })));</code></pre>
+<ul>
+<li>Funciona com o driver atual do Marraia.MySql (MySql.Data) e com o MySqlConnector.</li>
+<li>O modo singleton (obsoleto) do Marraia.MySql é recusado no startup: ele compartilharia a transação entre requisições.</li>
+<li>O formato de GUID (texto ou binário) é lido da configuração do Marraia.MySql, para a chave bater com a da tabela.</li>
+</ul>
+<h2 id="s7">7. Testes</h2>
+<pre><code>// Event Sourcing: regra do agregado, sem banco
+AggregateSpec&lt;Invoice&gt;
+    .Given(new InvoiceIssued(id, customerId, 100m))
+    .When(i =&gt; i.Cancel("duplicada"))
+    .Then(new InvoiceCancelled("duplicada"));
+
+// Histórico de eventos: mapeamento contra um MySQL real (Testcontainers)
+await StateTableSpec&lt;PaymentState&gt;.VerifyAsync(connectionString, "payments", mapping);</code></pre>
+  <footer>Versão Markdown: <code>como-usar.md</code></footer>
+</main>
+</div>
+</body>
+</html>

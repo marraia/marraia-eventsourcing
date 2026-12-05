@@ -1,0 +1,447 @@
+# Como usar a Marraia.EventSourcing
+
+> **Estado:** guia da **API planejada para o MVP**. A biblioteca está na Fase 0 (estrutura, formato JSON e schema);
+> os exemplos abaixo mostram como ela será usada e servem de especificação. Nomes podem mudar até a versão 1.0.
+
+A biblioteca tem **dois modos**, sobre o mesmo núcleo. Escolha por entidade, não por sistema: os dois podem
+conviver na mesma aplicação.
+
+| | **Event Sourcing** | **Histórico de eventos** |
+|---|---|---|
+| Para quê | entidade nova, sem tabela legada | entidade que **já tem uma tabela** da qual outros processos dependem |
+| Fonte da verdade do estado | **os eventos** | **a tabela** |
+| Fonte da verdade do histórico | os eventos | os eventos |
+| A tabela muda de estrutura? | a tabela de estado é criada e gerida pela biblioteca | **nunca**: a biblioteca só lê e grava as colunas mapeadas |
+| Quem grava o estado | a biblioteca (projeção dos eventos) | **o seu sistema** (estilo B) ou a biblioteca (estilo A) |
+| Exclusão | um evento; o estado deixa de mostrar o registro | DELETE físico ou lógico **na sua tabela**, como hoje |
+| Mudanças feitas direto no banco | não existem (só a biblioteca grava) | detectadas e registradas como "fora do sistema" |
+| Histórico, comparação, viagem no tempo, auditoria | sim | sim |
+| É Event Sourcing de verdade? | **sim** | não: é um **histórico de eventos de domínio** ao lado do estado |
+
+**Como escolher:**
+
+```
+A entidade já existe numa tabela que outros processos leem ou gravam?
+├── sim → Histórico de eventos
+│         ├── quer manter seu repositório e suas regras como estão? → estilo B (RecordAsync)   ← caso mais comum
+│         └── quer levar as regras para um agregado?               → estilo A (repositório da biblioteca)
+└── não → Event Sourcing
+```
+
+---
+
+## 1. Conceitos comuns aos dois modos
+
+### 1.1 Eventos
+
+Um evento é um fato que **já aconteceu**, com nome no passado e com a intenção de negócio:
+
+```csharp
+using Marraia.EventSourcing.Events;
+
+[EventType("payment-amended", Kind = ChangeKind.Amended)]
+public sealed record PaymentAmended(string Reason) : IDomainEvent, IHasReason;
+```
+
+- **`[EventType("nome")]`** é o nome gravado no banco. Ele **nunca muda**, mesmo que a classe C# mude de nome ou de namespace.
+  Use kebab-case: `payment-amended`.
+- **`Kind`** diz como o evento aparece no histórico e na auditoria: `Created`, `Amended`, `Deleted`, `Restored`, `Imported` ou `Other`.
+- **`IHasReason`** faz o motivo aparecer no histórico.
+- O id da entidade **não precisa** estar no evento: ele vai no envelope (`stream_id`).
+- Se o formato do evento mudar no futuro, use `Version = 2` e um *upcaster* (v1). O evento gravado nunca é reescrito.
+
+### 1.2 Envelope e metadados
+
+Cada evento é gravado com dados que você **não** precisa passar:
+
+| Campo | De onde vem |
+|---|---|
+| `stream_type` + `stream_id` | o tipo registrado (`"payment"`) e o id da entidade |
+| `version` | 1, 2, 3… por entidade, sem buracos |
+| `occurred_at` | `TimeProvider` (UTC, microssegundos) |
+| `performed_by` | o usuário autenticado (`ClaimsPrincipal`), via `Marraia.EventSourcing.AspNetCore` |
+| `correlation_id` | o trace da requisição |
+| `source` | `api`, `import`, `legacy` ou o valor que você definir |
+
+Em workers e jobs, sem `HttpContext`:
+
+```csharp
+using (metadata.BeginScope(performedBy: "job-fechamento-mensal"))
+{
+    // gravações aqui saem com esse autor
+}
+```
+
+### 1.3 Estado (`TState`)
+
+O **estado** é um `record` com os campos que aparecem no histórico e na comparação de versões:
+
+```csharp
+public sealed record PaymentState(
+    Guid PaymentId, Guid CustomerId, decimal Amount, string Currency,
+    DateOnly PaymentDate, PaymentMethod Method, string? Description);
+```
+
+No Histórico de eventos ele espelha as colunas mapeadas da tabela; no Event Sourcing é o que o agregado expõe
+em `ToState()`.
+
+### 1.4 Registro na injeção de dependência
+
+```csharp
+builder.Services.AddEventSourcing(es => es
+    .UseMySql(builder.Configuration.GetConnectionString("Main")!)
+    .AddEventTypesFromAssemblyContaining<PaymentAmended>()
+    // ... entidades (seções 2 e 3)
+);
+```
+
+`AddEventTypesFromAssemblyContaining` registra todos os eventos com `[EventType]` do assembly. O startup falha se
+houver evento sem o atributo, nome repetido ou upcaster faltando: erro de configuração aparece no deploy, não em produção.
+
+---
+
+## 2. Modo Event Sourcing
+
+Os eventos **são** a entidade. O estado atual é calculado a partir deles e, se você quiser uma tabela para consultas,
+ela é uma **projeção** que a biblioteca cria e pode reconstruir a qualquer momento.
+
+### 2.1 O agregado
+
+```csharp
+public sealed class Invoice : AggregateRoot<Guid>, IHasState<InvoiceState>
+{
+    public Guid CustomerId { get; private set; }
+    public decimal Total { get; private set; }
+    public InvoiceStatus Status { get; private set; }
+
+    // Comandos: validam as regras e emitem eventos. Nunca alteram o estado diretamente.
+    public static Invoice Issue(Guid id, Guid customerId, decimal total)
+    {
+        if (total <= 0) throw new DomainException("Total precisa ser positivo.");
+        var invoice = new Invoice();
+        invoice.Raise(new InvoiceIssued(id, customerId, total));
+        return invoice;
+    }
+
+    public void Cancel(string reason)
+    {
+        if (Status == InvoiceStatus.Cancelled) throw new DomainException("Fatura já cancelada.");
+        Raise(new InvoiceCancelled(reason));
+    }
+
+    // When: só aplica o fato. Sem validação, sem DateTime.Now, sem efeitos colaterais.
+    protected override void When(IDomainEvent e)
+    {
+        switch (e)
+        {
+            case InvoiceIssued x: Id = x.InvoiceId; CustomerId = x.CustomerId; Total = x.Total; Status = InvoiceStatus.Open; break;
+            case InvoiceCancelled: Status = InvoiceStatus.Cancelled; break;
+        }
+    }
+
+    public InvoiceState ToState() => new(Id, CustomerId, Total, Status);
+}
+```
+
+A regra de ouro: **o comando decide, o `When` aplica.** O `When` roda de novo toda vez que a entidade é lida,
+então ele não pode ter lógica que dependa do momento ou falhar.
+
+### 2.2 Configuração
+
+```csharp
+es.AddEventSourced<Invoice, Guid>("invoice", s => s
+    .PartitionBy(i => i.CustomerId)                   // agrupa a auditoria por cliente
+    .ProjectState<InvoiceState>("invoice_state")      // opcional: tabela de leitura, criada pela biblioteca
+    .Project<InvoiceSummaryProjection>()              // opcional: projeção própria, na mesma transação
+    .ProjectAsync<RevenueByDayProjection>());         // opcional (v1): projeção em segundo plano
+```
+
+Sem nenhuma projeção, o estado vem só da leitura dos eventos, o que basta para muitos casos.
+
+### 2.3 Comandos
+
+```csharp
+public sealed class CancelInvoiceHandler(IAggregateRepository<Invoice, Guid> invoices)
+{
+    public Task Handle(CancelInvoice cmd, CancellationToken ct) =>
+        invoices.UpdateAsync(cmd.InvoiceId,
+            invoice => invoice.Cancel(cmd.Reason),
+            ExpectedVersion.Exact(cmd.ExpectedVersion), ct);
+}
+
+// criação
+await invoices.CreateAsync(Invoice.Issue(Guid.NewGuid(), customerId, 150.00m), ct);
+```
+
+Numa única transação, o `UpdateAsync`:
+1. lê os eventos e reconstrói a fatura;
+2. confere a versão esperada (outro usuário alterou antes? → `ConcurrencyException`, que vira **409**);
+3. executa o comando;
+4. grava os novos eventos e atualiza as projeções inline.
+
+Se qualquer passo falhar, nada é gravado.
+
+### 2.4 Projeções
+
+```csharp
+public sealed class InvoiceSummaryProjection : IRelationalInlineProjection<Invoice>
+{
+    public async Task ApplyAsync(RelationalProjectionContext ctx, Invoice invoice,
+                                 IReadOnlyList<StoredEvent> events, CancellationToken ct)
+    {
+        // ctx.Connection e ctx.Transaction: a mesma transação dos eventos
+    }
+}
+```
+
+| | Inline (`Project`) | Em segundo plano (`ProjectAsync`, v1) |
+|---|---|---|
+| Atualização | na mesma transação | segundos depois |
+| Abrange | uma entidade por vez | qualquer conjunto de entidades e eventos |
+| Custo | aumenta o tempo do comando | não afeta o comando |
+| Reconstrução | `ProjectState`: sim | sim |
+
+Projeção **nunca** é usada para validar regra de negócio; a regra fica no agregado.
+
+### 2.5 Exclusão
+
+Em Event Sourcing nada é apagado: a exclusão é um evento (`InvoiceDeleted`, `Kind = Deleted`). A projeção deixa
+de mostrar o registro, e restaurar é outro evento. O histórico completo continua disponível.
+
+---
+
+## 3. Modo Histórico de eventos
+
+A tabela continua sendo a verdade do estado e **não muda de estrutura**. A biblioteca grava, ao lado dela, um
+evento para cada mudança, com intenção, autor, motivo e o estado depois da mudança.
+
+### 3.1 O que a biblioteca cria no seu banco
+
+Só tabelas novas, com prefixo `es_` (o script vem pronto para a GMUD, seção 5):
+
+| Tabela | Para quê |
+|---|---|
+| `es_events` | os eventos (o histórico) |
+| `es_streams` | controle por registro: versão atual, situação, impressão digital da linha |
+| `es_outbox` | eventos a enviar, quando o histórico fica em outro banco (seção 3.8) |
+| `es_settings`, `es_schema_history` | controle interno |
+
+A sua tabela (`payments`) só recebe `SELECT`, e `INSERT`/`UPDATE`/`DELETE` apenas no estilo A.
+
+### 3.2 Configuração
+
+```csharp
+es.AddEventJournal<PaymentState, Guid>("payment", j => j
+    .PartitionBy(p => p.CustomerId)
+    .Table("payments", t => t
+        .Key(x => x.PaymentId, "payment_id")                 // PK GUID com índice, ou AUTO_INCREMENT
+        .Column(x => x.CustomerId, "customer_id")
+        .Column(x => x.Amount, "amount")
+        .Column(x => x.Currency, "currency")
+        .Column(x => x.PaymentDate, "payment_date")
+        .Column(x => x.Method, "method", ColumnConverter.EnumAsString)
+        .Column(x => x.Description, "description")
+        .OnDelete(DeleteMode.Physical))                       // ou .Logical("deleted_at", "deleted_by")
+    .DetectExternalChanges(every: TimeSpan.FromMinutes(1))); // reconciliação com o legado
+```
+
+- **Colunas não mapeadas** (como `cost_center`) não entram no histórico de campos, mas são preservadas na cópia
+  da linha e voltam ao restaurar.
+- No startup, a biblioteca valida a tabela (colunas, tipos, chave) **sem alterar nada**. Coluna `NOT NULL` não mapeada e sem
+  default derruba o startup, porque a restauração não conseguiria recriar a linha; resolva com `.DefaultFor("coluna", valor)`.
+
+### 3.3 Estilo B: o seu repositório + `RecordAsync` (recomendado para sistemas existentes)
+
+O sistema continua gravando a tabela como sempre. A única mudança é **registrar o evento dentro da mesma transação**.
+
+```csharp
+public sealed class AmendPaymentHandler(
+    IUnitOfWork unitOfWork,                          // Marraia.MySql, como hoje
+    IPaymentRepository paymentRepository,            // seu repositório, como hoje
+    IEventJournal<PaymentState, Guid> journal)       // Marraia.EventSourcing
+{
+    public async Task Handle(AmendPayment cmd, CancellationToken ct)
+    {
+        using var uow = unitOfWork.BeginTransaction();
+
+        await paymentRepository.UpdateAsync(cmd.PaymentId, cmd.Amount, cmd.Description);
+        await journal.RecordAsync(cmd.PaymentId, new PaymentAmended(cmd.Reason), ct);
+
+        uow.Commit();                                // tabela + evento: tudo ou nada
+    }
+}
+```
+
+Você passa **só o evento**. Dentro da mesma transação, a biblioteca:
+1. trava o registro de controle da entidade (`es_streams`), garantindo a ordem dos eventos;
+2. lê a linha da tabela, já com a sua alteração (mesma conexão);
+3. monta o estado depois da mudança, a cópia da linha e a impressão digital;
+4. grava o evento com a próxima versão.
+
+**As regras de cada operação:**
+
+| Operação | Ordem dentro da transação |
+|---|---|
+| Inclusão | `INSERT` → `RecordAsync(id, new PaymentRegistered(...))`. Com `AUTO_INCREMENT`, use o id que o seu repositório recebeu |
+| Alteração | `UPDATE` → `RecordAsync(id, new PaymentAmended(motivo))` |
+| Exclusão | **`RecordAsync(id, new PaymentDeleted(motivo))` → `DELETE`**. O evento vem **antes**, porque a biblioteca precisa ler a linha para guardar a cópia; depois do DELETE ela não existe mais (a biblioteca recusa e avisa) |
+| Restauração | `var row = await journal.GetLastRowAsync(id)` → seu `INSERT` com esses dados → `RecordAsync(id, new PaymentRestored(motivo))`. Ou, para recriar a linha idêntica, `journal.RestoreRowAsync(id, new PaymentRestored(motivo))` |
+
+**Três regras que garantem o histórico:**
+
+1. **`RecordAsync` sempre dentro da transação, antes do `Commit`.** Depois do commit é *dual write*: a tabela muda,
+   o evento pode falhar e a mudança some do histórico. Sem transação aberta, a biblioteca **recusa** (padrão).
+2. **Toda gravação na tabela precisa de um `RecordAsync`.** O que escapar será pego pela reconciliação como
+   "alterado fora do sistema", mas sem o motivo e com a hora da detecção.
+3. **A concorrência entre usuários continua sendo do seu sistema.** A biblioteca só garante a ordem dos eventos.
+
+**Mudança do legado logo antes da sua.** Se outro processo alterou a linha e o seu sistema alterar de novo antes da
+reconciliação, as duas mudanças viram um só evento. Para separar, chame antes de alterar (opcional):
+
+```csharp
+await journal.SyncAsync(cmd.PaymentId, ct);   // registra antes a mudança externa, se houver
+```
+
+### 3.4 Estilo A: o repositório da biblioteca
+
+Para quem quer as regras num agregado, sem escrever o SQL da tabela:
+
+```csharp
+es.AddEventJournal<PaymentState, Guid>("payment", j => j
+    .Table("payments", t => { /* mesmo mapeamento */ })
+    .WithAggregate<Payment>());                     // habilita IAggregateRepository<Payment, Guid>
+
+await payments.UpdateAsync(id, p => p.Amend(details, reason), ExpectedVersion.Exact(v), ct);
+```
+
+Aqui a biblioteca grava a tabela (só as colunas mapeadas) e o evento, na mesma transação. Antes do comando, ela
+registra qualquer mudança feita por fora e, se você estava editando a versão antiga, responde **409**. É o que a POC
+faz hoje. O agregado precisa implementar `ITrackExternalChanges<PaymentState>` para dizer quais eventos representam
+mudanças feitas por fora.
+
+### 3.5 Mudanças feitas direto no banco
+
+Processos que gravam a tabela sem passar pela biblioteca são detectados pela **impressão digital** de cada linha:
+
+| O que o legado fez | Evento registrado (definido por você) |
+|---|---|
+| alterou uma linha | `PaymentChangedOutsideSystem` |
+| apagou uma linha | `PaymentDeletedOutsideSystem` |
+| incluiu uma linha | `PaymentRegisteredOutsideSystem` |
+
+Esses eventos saem com `source = legacy` e autor `legacy-system`. Limites: alterações dentro do mesmo intervalo
+viram uma só, a hora é a da detecção, e não há motivo. Para volume grande ou necessidade de cada alteração, a captura
+pode ser trocada pelo **Google Datastream** (v2) sem mudar os eventos.
+
+### 3.6 Carga inicial
+
+As linhas que já existem quando a biblioteca entra em produção não têm histórico. Antes do go-live:
+
+```csharp
+await baseline.ImportAsync<PaymentState>(ct);   // um evento Imported por linha; idempotente e retomável
+```
+
+O startup recusa subir o modo Histórico de eventos sem a carga inicial concluída.
+
+### 3.7 Quando é melhor usar o modo Event Sourcing
+
+O Histórico de eventos não reconstrói a tabela a partir dos eventos, e um `RecordAsync` esquecido só é percebido pela
+reconciliação. Quando **todas** as gravações de uma entidade passarem pela biblioteca, ela pode evoluir **sem migrar
+eventos**:
+
+1. estilo B → estilo A (`.WithAggregate<Payment>()`);
+2. desligar o legado → `.TrustNoExternalWriters()` (sem reconciliação);
+3. Event Sourcing: a tabela vira uma projeção reconstruível.
+
+### 3.8 Histórico em outro banco
+
+O estado pode estar num banco e o histórico em outro (por exemplo, a tabela no MySQL e os eventos no Mongo):
+
+```csharp
+es.UseStateStore(s => s.UseMarraiaMySql())                // onde está a tabela: controle e outbox ficam aqui
+  .UseEventLog(l => l.UseMongoDb(mongoConnectionString)); // onde fica o histórico
+```
+
+O seu código **não muda**: o `RecordAsync` grava o evento na `es_outbox`, dentro da sua transação no MySQL, e um
+worker da biblioteca o leva ao outro banco em segundos. O que muda:
+
+- o histórico aparece com alguns segundos de atraso;
+- a restauração usa a cópia da linha guardada no controle até o evento ser entregue;
+- o controle e a outbox **sempre** ficam no banco do estado, porque precisam estar na mesma transação que a tabela.
+
+| Estado | Histórico | Disponível em |
+|---|---|---|
+| MySQL | MySQL | MVP (mesma transação) |
+| MySQL | Mongo, Postgres | v1/v2 (outbox) |
+| Mongo | Mongo | v2 (mesma transação, replica set) |
+| Mongo | MySQL | v2 (outbox) |
+
+---
+
+## 4. Histórico, comparação e auditoria (os dois modos)
+
+```csharp
+var history = await histories.GetAsync<PaymentState, Guid>("payment", paymentId, ct);
+
+history.Entries;        // versão, tipo, origem, quando, quem, motivo e campos alterados (de → para)
+history.AtVersion(3);   // o estado como estava na versão 3
+history.Diff(2, 5);     // o que mudou entre duas versões quaisquer
+
+var audit   = await audits.ByPartitionAsync("payment", customerId, from, to, ct);  // tudo de um cliente
+var deleted = await audits.DeletedAsync("payment", customerId, ct);                // excluídos, com a última versão
+```
+
+Os nomes dos campos no histórico vêm da coluna mapeada ou de `[AuditName("valor")]`; `[AuditIgnore]` esconde um campo.
+
+Com o pacote `Marraia.EventSourcing.AspNetCore`, os endpoints prontos:
+
+```csharp
+app.MapHistoryEndpoints<PaymentState, Guid>("payment", "/payments");   // /payments/{id}/history, /compare, ?version=
+```
+
+---
+
+## 5. Banco de dados e GMUD
+
+- Em produção a biblioteca **nunca cria tabelas**: ela valida no startup e falha se faltar algo.
+- O script para a GMUD é gerado pela própria biblioteca:
+
+```csharp
+var sql = MySqlEventStoreSchema.GenerateScript(fromVersion: 0);   // versão já aplicada no banco → script incremental
+File.WriteAllText("gmud-event-store.sql", sql);
+```
+
+- As tabelas `es_events` já nascem com chaves compatíveis com **particionamento por entidade**. Para volume grande, o
+  script gerado pode incluir `PARTITION BY KEY(stream_id)` sem mudar as chaves.
+- Usuário do banco: a biblioteca precisa de `SELECT, INSERT, UPDATE, DELETE` nas tabelas `es_*` e, no Histórico de eventos,
+  de `SELECT` na sua tabela (mais `INSERT, UPDATE, DELETE` no estilo A). `es_events` só recebe `INSERT`.
+
+## 6. Usando com Marraia.MySql
+
+Com o pacote ponte `Marraia.EventSourcing.MarraiaMySql`, a biblioteca usa a sua `IDbConnectionFactory` e entra na
+transação aberta pelo `IUnitOfWork`:
+
+```csharp
+builder.Services.AddMySql(connectionString);                       // Marraia.MySql, como hoje
+builder.Services.AddEventSourcing(es => es
+    .UseMySql(mysql => mysql.UseMarraiaMySql())                    // conexão e transação do Marraia.MySql
+    .AddEventTypesFromAssemblyContaining<PaymentAmended>()
+    .AddEventJournal<PaymentState, Guid>("payment", j => j.Table("payments", t => { /* ... */ })));
+```
+
+- Funciona com o driver atual do Marraia.MySql (MySql.Data) e com o MySqlConnector.
+- O modo singleton (obsoleto) do Marraia.MySql é recusado no startup: ele compartilharia a transação entre requisições.
+- O formato de GUID (texto ou binário) é lido da configuração do Marraia.MySql, para a chave bater com a da tabela.
+
+## 7. Testes
+
+```csharp
+// Event Sourcing: regra do agregado, sem banco
+AggregateSpec<Invoice>
+    .Given(new InvoiceIssued(id, customerId, 100m))
+    .When(i => i.Cancel("duplicada"))
+    .Then(new InvoiceCancelled("duplicada"));
+
+// Histórico de eventos: mapeamento contra um MySQL real (Testcontainers)
+await StateTableSpec<PaymentState>.VerifyAsync(connectionString, "payments", mapping);
+```

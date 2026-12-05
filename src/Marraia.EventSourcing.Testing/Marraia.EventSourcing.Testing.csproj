@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Description>Kit de testes de Marraia.EventSourcing: Given/When/Then para agregados e store em memória.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Marraia.EventSourcing\Marraia.EventSourcing.csproj" />
+  </ItemGroup>
+
+</Project>

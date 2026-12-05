@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Description>Base relacional de Marraia.EventSourcing: ADO.NET, modo tabela existente (StateTable), ProjectState, reconciliação e scripts de schema.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Marraia.EventSourcing\Marraia.EventSourcing.csproj" />
+    <PackageReference Include="Microsoft.Extensions.Hosting.Abstractions" />
+  </ItemGroup>
+
+</Project>

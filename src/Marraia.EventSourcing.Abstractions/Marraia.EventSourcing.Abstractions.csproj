@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Description>Contratos de Marraia.EventSourcing: agregado, eventos, atributos, store e repositório. O projeto de domínio referencia só este pacote.</Description>
+  </PropertyGroup>
+
+</Project>

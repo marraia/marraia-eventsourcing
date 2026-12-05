@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Description>Provider MySQL de Marraia.EventSourcing (MySqlConnector).</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Marraia.EventSourcing.Relational\Marraia.EventSourcing.Relational.csproj" />
+    <PackageReference Include="MySqlConnector" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Schema\Scripts\*.sql" />
+  </ItemGroup>
+
+</Project>

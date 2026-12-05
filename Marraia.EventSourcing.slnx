@@ -1,0 +1,14 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Marraia.EventSourcing.Abstractions/Marraia.EventSourcing.Abstractions.csproj" />
+    <Project Path="src/Marraia.EventSourcing.AspNetCore/Marraia.EventSourcing.AspNetCore.csproj" />
+    <Project Path="src/Marraia.EventSourcing.MySql/Marraia.EventSourcing.MySql.csproj" />
+    <Project Path="src/Marraia.EventSourcing.Relational/Marraia.EventSourcing.Relational.csproj" />
+    <Project Path="src/Marraia.EventSourcing.Testing/Marraia.EventSourcing.Testing.csproj" />
+    <Project Path="src/Marraia.EventSourcing/Marraia.EventSourcing.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Marraia.EventSourcing.MySql.Tests/Marraia.EventSourcing.MySql.Tests.csproj" />
+    <Project Path="tests/Marraia.EventSourcing.UnitTests/Marraia.EventSourcing.UnitTests.csproj" />
+  </Folder>
+</Solution>
