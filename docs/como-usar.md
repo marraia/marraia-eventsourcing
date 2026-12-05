@@ -328,10 +328,21 @@ Processos que gravam a tabela sem passar pela biblioteca são detectados pela **
 | alterou uma linha | `PaymentChangedOutsideSystem` |
 | apagou uma linha | `PaymentDeletedOutsideSystem` |
 | incluiu uma linha | `PaymentRegisteredOutsideSystem` |
+| incluiu uma linha com o id de um registro **excluído** | `es-row-id-reused` (interno: o id foi reutilizado por outra entidade) |
 
 Esses eventos saem com `source = legacy` e autor `legacy-system`. Limites: alterações dentro do mesmo intervalo
 viram uma só, a hora é a da detecção, e não há motivo. Para volume grande ou necessidade de cada alteração, a captura
 pode ser trocada pelo **Google Datastream** (v2) sem mudar os eventos.
+
+**Id reutilizado não é restauração.** Se uma linha aparece com o id de um registro excluído (TRUNCATE, backup
+restaurado, contador `AUTO_INCREMENT` reposto), é **outra entidade**. A biblioteca abre um **novo ciclo de vida** no
+mesmo histórico: o registro novo é comparado com o vazio, não com o excluído. A aplicação faz o mesmo ao chamar
+`RecordAsync` com um evento `Kind = Created` num id excluído. Para trazer de volta a **mesma** entidade, use
+`Kind = Restored` ou `RestoreRowAsync`.
+
+**Recarga em massa com ids novos** (apagar tudo e reinserir) gera outro registro e outro histórico, de propósito. A
+recomendação é o processo virar upsert. Na v1 virá uma chave de negócio opcional para **ligar** os históricos. Veja o
+[ADR-0003](adr/0003-exclusao-restauracao-e-id-reutilizado.md).
 
 ### 3.6 Carga inicial
 
@@ -441,6 +452,10 @@ history.Diff(2, 5);     // o que mudou entre duas versões quaisquer
 var audit   = await audits.ByPartitionAsync("payment", customerId, from, to, ct);  // tudo de um cliente
 var deleted = await audits.DeletedAsync("payment", customerId, ct);                // excluídos, com a última versão
 ```
+
+Cada versão e cada linha do histórico têm `Lifecycle` (começa em 1). Ele sobe quando o id de um registro excluído é
+reutilizado por outra entidade. Versões de ciclos diferentes são entidades diferentes: confira `Lifecycle` antes de
+mostrar uma comparação entre elas como "alteração".
 
 Os nomes dos campos no histórico vêm da coluna mapeada ou de `[AuditName("valor")]`; `[AuditIgnore]` esconde um campo.
 

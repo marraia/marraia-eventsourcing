@@ -273,7 +273,61 @@ public abstract class JournalScenarios(MySqlContainerFixture mysql) : IAsyncLife
         Assert.Equal(2, versions[removed]);
     }
 
+    [Fact]
+    public async Task Id_reutilizado_por_fora_abre_novo_ciclo_e_nao_continua_o_registro_excluido()
+    {
+        var id = await RegisterAsync(10.50m);
+        await DeleteAsync(id);
+
+        // TRUNCATE / backup / contador reposto: OUTRA entidade aparece com o mesmo id, direto no banco.
+        await ExecAsync($"INSERT INTO payments VALUES ('{id}', '{Customer}', 777.00, 'CreditCard', 'outro registro', '2026-12-01', NULL)");
+        Assert.Equal(3, await SyncAsync(id));
+
+        var history = await HistoryAsync(id);
+        var reused = history.Entries[2];
+        Assert.Equal("es-row-id-reused", reused.EventType);
+        Assert.Equal(ChangeKind.Created, reused.Kind);
+        Assert.Equal(EventSources.Legacy, reused.Source);
+        Assert.Equal([1, 1, 2], history.Entries.Select(e => e.Lifecycle));
+        Assert.Equal([1, 1, 2], history.Versions.Select(v => v.Lifecycle));
+        // novo registro: comparado com "nada", não com o excluído (seria 10.50 → 777.00 e isDeleted true → false)
+        Assert.Contains(new FieldChange("amount", null, 777.00m), reused.Changes);
+        Assert.DoesNotContain(reused.Changes, c => c.Field == "isDeleted");
+        Assert.False(history.Current.IsDeleted);
+        Assert.Equal(10.50m, history.AtVersion(1).State!.Amount);   // o registro antigo continua no histórico
+
+        // não é restauração: a mesma linha não pode ser "restaurada" por cima do registro novo
+        await Assert.ThrowsAsync<EventSourcingUsageException>(() =>
+            InTransactionAsync((_, journal) => journal.RestoreRowAsync(id, new PaymentRestored("engano"))));
+        Assert.Equal(3, await SyncAsync(id));   // idempotente
+    }
+
+    [Fact]
+    public async Task Aplicacao_reutilizando_id_de_excluido_registra_novo_ciclo_com_kind_created()
+    {
+        var id = await RegisterAsync(1m);
+        await DeleteAsync(id);
+
+        Assert.Equal(3, await InTransactionAsync(async (app, journal) =>
+        {
+            await Insert(app, id, 2m);
+            return await journal.RecordAsync(id, new PaymentRegistered());
+        }));
+
+        var history = await HistoryAsync(id);
+        Assert.Equal([1, 1, 2], history.Entries.Select(e => e.Lifecycle));
+        Assert.Contains(new FieldChange("amount", null, 2m), history.Entries[2].Changes);
+        Assert.Equal(2m, history.Current.State!.Amount);
+    }
+
     // ---------------------------------------------------------------- apoio
+
+    private Task<long> DeleteAsync(Guid id) => InTransactionAsync(async (app, journal) =>
+    {
+        var v = await journal.RecordAsync(id, new PaymentDeleted("teste"));
+        await Exec(app, "DELETE FROM payments WHERE payment_id = @id", id);
+        return v;
+    });
 
     private async Task<Guid> RegisterAsync(decimal amount)
     {

@@ -157,8 +157,10 @@ internal sealed class JournalEngine<TState, TKey> where TKey : notnull
             case ChangeKind.Created or ChangeKind.Imported:
                 if (stream is { IsDeleted: false })
                     throw new EventSourcingUsageException($"{_def.StreamType} {id} já tem histórico; {name} (Kind={kind}) só vale para uma entidade nova.");
-                if (stream is { IsDeleted: true })
-                    throw new EventSourcingUsageException($"{_def.StreamType} {id} está excluído; para trazer de volta use um evento Kind=Restored ou RestoreRowAsync.");
+                // Kind=Created num stream excluído = o id foi reutilizado por outra entidade: novo ciclo de vida.
+                // Para trazer de volta a MESMA entidade, o caminho é Kind=Restored ou RestoreRowAsync.
+                if (stream is { IsDeleted: true } && kind == ChangeKind.Imported)
+                    throw new EventSourcingUsageException($"{_def.StreamType} {id} está excluído; a carga inicial não se aplica. Para trazer de volta use um evento Kind=Restored ou RestoreRowAsync.");
                 break;
             case ChangeKind.Restored:
                 if (stream is not { IsDeleted: true })
@@ -214,7 +216,9 @@ internal sealed class JournalEngine<TState, TKey> where TKey : notnull
                 return (await AppendAsync(c, tx, id, stream, new RowChangedExternally(), row.Image, row.Hash, metadataFor(EventSources.Legacy), ct).ConfigureAwait(false), true);
 
             case ({ IsDeleted: true }, not null):
-                return (await AppendAsync(c, tx, id, stream, new RowRegisteredExternally(), row.Image, row.Hash, metadataFor(EventSources.Legacy), ct).ConfigureAwait(false), true);
+                // Linha com o id de uma entidade excluída: é OUTRA entidade reutilizando o id (TRUNCATE, backup,
+                // contador reposto), não uma restauração. Abre um novo ciclo de vida em vez de continuar o antigo.
+                return (await AppendAsync(c, tx, id, stream, new RowIdReused(), row.Image, row.Hash, metadataFor(EventSources.Legacy), ct).ConfigureAwait(false), true);
 
             default:
                 return (stream.Version, false);

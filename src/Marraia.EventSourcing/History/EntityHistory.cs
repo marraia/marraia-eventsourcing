@@ -5,7 +5,11 @@ namespace Marraia.EventSourcing.History;
 /// <summary>Um campo que mudou entre duas versões. <c>From</c> nulo na primeira versão.</summary>
 public sealed record FieldChange(string Field, object? From, object? To);
 
-/// <summary>Uma linha do histórico: o que mudou, quando, quem, de onde e por quê.</summary>
+/// <summary>
+/// Uma linha do histórico: o que mudou, quando, quem, de onde e por quê.
+/// <paramref name="Lifecycle"/> começa em 1 e sobe quando o id de uma entidade excluída é reutilizado por outra
+/// (evento Kind=Created depois de uma exclusão): versões de ciclos diferentes são entidades diferentes.
+/// </summary>
 public sealed record HistoryEntry(
     string StreamId,
     long Version,
@@ -16,10 +20,11 @@ public sealed record HistoryEntry(
     string PerformedBy,
     string? CorrelationId,
     string? Reason,
-    IReadOnlyList<FieldChange> Changes);
+    IReadOnlyList<FieldChange> Changes,
+    int Lifecycle = 1);
 
-/// <summary>O estado da entidade numa versão.</summary>
-public sealed record VersionedState<TState>(long Version, TState? State, bool IsDeleted);
+/// <summary>O estado da entidade numa versão; <paramref name="Lifecycle"/> como em <see cref="HistoryEntry"/>.</summary>
+public sealed record VersionedState<TState>(long Version, TState? State, bool IsDeleted, int Lifecycle = 1);
 
 /// <summary>
 /// Histórico completo de uma entidade, reconstruído dos eventos: cada versão com o estado e o que mudou.
@@ -64,7 +69,10 @@ public sealed class EntityHistory<TState>
             : throw new ArgumentOutOfRangeException(nameof(version), version,
                 $"{StreamType} {StreamId}: versões disponíveis de 1 a {Versions.Count}.");
 
-    /// <summary>O que mudou entre duas versões quaisquer.</summary>
+    /// <summary>
+    /// O que mudou entre duas versões quaisquer. Versões de ciclos de vida diferentes (id reutilizado) são entidades
+    /// diferentes: a comparação funciona, mas confira <see cref="VersionedState{TState}.Lifecycle"/> antes de mostrá-la como "alteração".
+    /// </summary>
     public IReadOnlyList<FieldChange> Diff(long fromVersion, long toVersion)
     {
         var from = AtVersion(fromVersion);
@@ -92,21 +100,28 @@ public static class EntityHistoryBuilder
         var versions = new List<VersionedState<TState>>(ordered.Count);
         var entries = new List<HistoryEntry>(ordered.Count);
         VersionedState<TState>? previous = null;
+        var lifecycle = 1;
 
         foreach (var e in ordered)
         {
-            var state = stateOf(e) ?? (previous is null ? default : previous.State);
+            // Created depois de uma exclusão: o id foi reutilizado por outra entidade. Novo ciclo, sem herdar estado
+            // nem comparar com o registro anterior.
+            var newLifecycle = e.Kind == ChangeKind.Created && previous is { IsDeleted: true };
+            if (newLifecycle) lifecycle++;
+            var baseline = newLifecycle ? null : previous;
+
+            var state = stateOf(e) ?? (baseline is null ? default : baseline.State);
             var isDeleted = e.Kind switch
             {
                 ChangeKind.Deleted => true,
                 ChangeKind.Created or ChangeKind.Imported or ChangeKind.Restored => false,
                 _ => previous?.IsDeleted ?? false,
             };
-            var current = new VersionedState<TState>(e.Version, state, isDeleted);
+            var current = new VersionedState<TState>(e.Version, state, isDeleted, lifecycle);
             entries.Add(new HistoryEntry(
                 e.StreamId, e.Version, e.Kind, e.EventType, e.Metadata.Source, e.Metadata.OccurredAt,
                 e.Metadata.PerformedBy, e.Metadata.CorrelationId, (e.Data as IHasReason)?.Reason,
-                Changes(comparer, previous, current)));
+                Changes(comparer, baseline, current), lifecycle));
             versions.Add(current);
             previous = current;
         }
