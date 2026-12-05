@@ -26,6 +26,8 @@
     <!-- Versão vem da tag git (v1.2.3) via MinVer; todos os pacotes andam juntos (lockstep) -->
     <MinVerTagPrefix>v</MinVerTagPrefix>
     <MinVerDefaultPreReleaseIdentifiers>alpha.0</MinVerDefaultPreReleaseIdentifiers>
+    <!-- Consumida como código-fonte sem .git (ex.: dentro de um build Docker de outro repositório): sem versão por tag. -->
+    <MinVerSkip Condition="'$(MinVerSkip)' == '' And !Exists('$(MSBuildThisFileDirectory).git')">true</MinVerSkip>
   </PropertyGroup>
 
   <PropertyGroup Condition="$(MSBuildProjectDirectory.Contains('/src/')) Or $(MSBuildProjectDirectory.Contains('\src\'))">
