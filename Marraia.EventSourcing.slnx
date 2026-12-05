@@ -2,6 +2,7 @@
   <Folder Name="/src/">
     <Project Path="src/Marraia.EventSourcing.Abstractions/Marraia.EventSourcing.Abstractions.csproj" />
     <Project Path="src/Marraia.EventSourcing.AspNetCore/Marraia.EventSourcing.AspNetCore.csproj" />
+    <Project Path="src/Marraia.EventSourcing.MarraiaMySql/Marraia.EventSourcing.MarraiaMySql.csproj" />
     <Project Path="src/Marraia.EventSourcing.MySql/Marraia.EventSourcing.MySql.csproj" />
     <Project Path="src/Marraia.EventSourcing.Relational/Marraia.EventSourcing.Relational.csproj" />
     <Project Path="src/Marraia.EventSourcing.Testing/Marraia.EventSourcing.Testing.csproj" />

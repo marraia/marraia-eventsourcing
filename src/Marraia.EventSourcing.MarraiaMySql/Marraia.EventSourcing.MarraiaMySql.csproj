@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Description>Ponte entre Marraia.EventSourcing e Marraia.MySql: usa a fábrica de conexões e a transação do IUnitOfWork, para que tabela e evento sejam gravados na mesma transação.</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Marraia.EventSourcing.MySql\Marraia.EventSourcing.MySql.csproj" />
+    <PackageReference Include="Marraia.MySql" />
+  </ItemGroup>
+
+</Project>

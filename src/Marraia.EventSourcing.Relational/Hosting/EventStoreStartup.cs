@@ -1,0 +1,129 @@
+using System.Data.Common;
+using Marraia.EventSourcing.Relational.Connections;
+using Marraia.EventSourcing.Relational.Journal;
+using Marraia.EventSourcing.Relational.Schema;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+namespace Marraia.EventSourcing.Relational.Hosting;
+
+/// <summary>
+/// Antes da aplicação atender: espera o banco, aplica (Auto) ou valida (Validate) o schema <c>es_*</c>, valida cada
+/// tabela mapeada e faz a carga inicial quando configurada. Qualquer problema impede o startup.
+/// </summary>
+internal sealed partial class EventStoreStartup(
+    IServiceScopeFactory scopes,
+    IEventStoreSchema schema,
+    ISqlDialect dialect,
+    TableInfoCache tables,
+    IEnumerable<IJournalRegistration> journals,
+    IOptions<RelationalEventStoreOptions> options,
+    TimeProvider time,
+    ILogger<EventStoreStartup> logger) : IHostedService
+{
+    public async Task StartAsync(CancellationToken cancellationToken)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var connections = scope.ServiceProvider.GetRequiredService<IEventStoreConnections>();
+        await using var connection = await ConnectAsync(connections, cancellationToken).ConfigureAwait(false);
+
+        switch (options.Value.SchemaMode)
+        {
+            case SchemaMode.Auto:
+                await schema.ApplyAsync(connection, cancellationToken).ConfigureAwait(false);
+                break;
+            case SchemaMode.Validate:
+                var applied = await schema.GetAppliedVersionAsync(connection, cancellationToken).ConfigureAwait(false);
+                if (applied < schema.LatestVersion)
+                    throw new EventSourcingUsageException(
+                        $"O schema do event store está na versão {applied}, mas a biblioteca precisa da {schema.LatestVersion}. " +
+                        $"Gere o script com GenerateScript(fromVersion: {applied}) e aplique por GMUD (ou use SchemaMode.Auto em desenvolvimento).");
+                break;
+        }
+
+        foreach (var journal in journals)
+        {
+            await journal.ValidateTableAsync(dialect, tables, connection, cancellationToken).ConfigureAwait(false);
+            if (journal.ImportBaselineOnStartup)
+            {
+                var result = await journal.Capture(scope.ServiceProvider).ImportBaselineAsync(cancellationToken).ConfigureAwait(false);
+                if (result.Recorded > 0 || result.Failed > 0)
+                    LogBaseline(logger, journal.StreamType, result.Recorded, result.Failed);
+            }
+        }
+    }
+
+    public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    private async Task<DbConnection> ConnectAsync(IEventStoreConnections connections, CancellationToken ct)
+    {
+        var deadline = time.GetUtcNow() + options.Value.StartupConnectTimeout;
+        while (true)
+        {
+            var connection = connections.CreateConnection();
+            try
+            {
+                await Db.OpenAsync(connection, ct).ConfigureAwait(false);
+                return connection;
+            }
+            catch (DbException ex) when (time.GetUtcNow() < deadline)
+            {
+                await connection.DisposeAsync().ConfigureAwait(false);
+                LogWaiting(logger, ex.Message);
+                await Task.Delay(TimeSpan.FromSeconds(2), time, ct).ConfigureAwait(false);
+            }
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Aguardando o banco do event store: {Reason}")]
+    private static partial void LogWaiting(ILogger logger, string reason);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Carga inicial de {StreamType}: {Recorded} registros importados, {Failed} falhas.")]
+    private static partial void LogBaseline(ILogger logger, string streamType, int recorded, int failed);
+}
+
+/// <summary>Roda a reconciliação de cada entidade com <c>DetectExternalChanges</c> no intervalo configurado.</summary>
+internal sealed partial class ExternalChangeWorker(
+    IServiceScopeFactory scopes,
+    IEnumerable<IJournalRegistration> journals,
+    TimeProvider time,
+    ILogger<ExternalChangeWorker> logger) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        var active = journals.Where(j => j.ReconcileEvery is not null).ToList();
+        if (active.Count == 0) return;
+
+        var next = active.ToDictionary(j => j.StreamType, _ => time.GetUtcNow());
+        var tick = active.Min(j => j.ReconcileEvery!.Value);
+        using var timer = new PeriodicTimer(tick < TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : tick, time);
+
+        do
+        {
+            foreach (var journal in active.Where(j => time.GetUtcNow() >= next[j.StreamType]))
+            {
+                next[journal.StreamType] = time.GetUtcNow() + journal.ReconcileEvery!.Value;
+                try
+                {
+                    await using var scope = scopes.CreateAsyncScope();
+                    var result = await journal.Capture(scope.ServiceProvider).ReconcileAsync(stoppingToken).ConfigureAwait(false);
+                    if (result.Recorded > 0 || result.Failed > 0)
+                        LogResult(logger, journal.StreamType, result.Recorded, result.Failed);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    LogError(logger, ex, journal.StreamType);
+                }
+            }
+        }
+        while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false));
+    }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Reconciliação de {StreamType}: {Recorded} mudanças externas registradas, {Failed} falhas.")]
+    private static partial void LogResult(ILogger logger, string streamType, int recorded, int failed);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Reconciliação de {StreamType} falhou; tenta de novo no próximo ciclo.")]
+    private static partial void LogError(ILogger logger, Exception ex, string streamType);
+}

@@ -8,10 +8,12 @@
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
     <PackageReference Include="Testcontainers.MySql" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
+    <PackageReference Include="Microsoft.Extensions.Logging" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Marraia.EventSourcing.MySql\Marraia.EventSourcing.MySql.csproj" />
+    <ProjectReference Include="..\..\src\Marraia.EventSourcing.MarraiaMySql\Marraia.EventSourcing.MarraiaMySql.csproj" />
     <ProjectReference Include="..\..\src\Marraia.EventSourcing.Testing\Marraia.EventSourcing.Testing.csproj" />
   </ItemGroup>
 
