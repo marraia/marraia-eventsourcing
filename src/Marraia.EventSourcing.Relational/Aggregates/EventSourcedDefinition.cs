@@ -67,14 +67,3 @@ public interface IRelationalInlineProjection<in TAggregate>
     /// <summary>Atualiza a projeção. Uma exceção desfaz a transação inteira (eventos inclusive).</summary>
     Task ApplyAsync(RelationalProjectionContext context, TAggregate aggregate, IReadOnlyList<StoredEvent> events, CancellationToken cancellationToken);
 }
-
-/// <summary>Reconstrói as projeções inline de um tipo de agregado a partir dos eventos.</summary>
-public interface IProjectionRebuilder<TAggregate>
-{
-    /// <summary>
-    /// Passa por todas as entidades do tipo (uma transação por entidade) e chama cada projeção com o agregado
-    /// reconstruído e todos os eventos. Use depois de criar uma projeção nova ou corrigir uma existente.
-    /// </summary>
-    /// <returns>Quantas entidades foram projetadas.</returns>
-    Task<int> RebuildAsync(CancellationToken cancellationToken = default);
-}
