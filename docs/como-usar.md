@@ -31,6 +31,143 @@ A entidade já existe numa tabela que outros processos leem ou gravam?
 
 ---
 
+## Passo a passo
+
+Os dois roteiros abaixo são o mínimo para colocar cada modo de pé. Os dois usam o mesmo `AddEventSourcing` e podem
+estar na mesma aplicação. Exemplos reais, rodando: a [POC](https://github.com/marraia/poc-eventsourcing-library) usa o Histórico de eventos em `payments` e
+`invoices` e o Event Sourcing puro em pedidos.
+
+### A. Histórico de eventos: tenho uma tabela e quero o histórico dela
+
+**1. Descreva o estado** com as colunas que o histórico acompanha (record simples):
+
+```csharp
+public sealed record PaymentState(Guid PaymentId, Guid CustomerId, decimal Amount, string Method);
+```
+
+**2. Declare os eventos** (nome estável e `Kind`; o motivo vem de `IHasReason`):
+
+```csharp
+[EventType("payment-registered", Kind = ChangeKind.Created)]  public sealed record PaymentRegistered : IDomainEvent;
+[EventType("payment-amended",    Kind = ChangeKind.Amended)]  public sealed record PaymentAmended(string? Reason) : IDomainEvent, IHasReason;
+[EventType("payment-deleted",    Kind = ChangeKind.Deleted)]  public sealed record PaymentDeleted(string Reason) : IDomainEvent, IHasReason;
+[EventType("payment-restored",   Kind = ChangeKind.Restored)] public sealed record PaymentRestored(string? Reason) : IDomainEvent, IHasReason;
+```
+
+**3. Registre** a tabela, a chave e as colunas (a tabela nunca é alterada):
+
+```csharp
+services.AddMySql(connectionString);                       // Marraia.MySql, como nos sistemas existentes
+services.AddEventSourcing(es => es
+    .UseMarraiaMySql()                                     // mesma conexão e transação do IUnitOfWork
+    .AddEventTypesFromAssemblyContaining<PaymentRegistered>()
+    .AddEventJournal<PaymentState, Guid>("payment", j => j
+        .Table("payments", t => t
+            .Key(x => x.PaymentId, "payment_id")
+            .Column(x => x.CustomerId, "customer_id")
+            .Column(x => x.Amount, "amount")
+            .Column(x => x.Method, "method"))
+        .PartitionBy(x => x.CustomerId)                    // auditoria por cliente
+        .DetectExternalChanges(TimeSpan.FromMinutes(1))    // o que o legado grava direto na tabela
+        .ImportBaselineOnStartup()));                      // linhas que já existiam
+```
+
+**4. Em cada comando**, grave a tabela como sempre e chame `RecordAsync` **na mesma transação**:
+
+```csharp
+await journal.SyncAsync(id, ct);                            // antes: registra mudança do legado, se houver
+using var uow = unitOfWork.BeginTransaction();              // IUnitOfWork do Marraia.MySql
+await payments.UpdateAsync(id, amount, ct);                 // o seu repositório, sem mudança
+await journal.RecordAsync(id, new PaymentAmended(reason), expectedVersion, ct);
+uow.Commit();                                               // tabela + evento: tudo ou nada
+// exclusão: RecordAsync(id, new PaymentDeleted(...)) ANTES do DELETE; restauração: RestoreRowAsync(...)
+```
+
+**5. Leia** o histórico, o diff e a auditoria com `IEventHistory<PaymentState, Guid>` (seção 4).
+
+**6. Produção:** gere o script do schema para a GMUD (seção 5) e use `SchemaMode.Validate`.
+
+Na POC: [`DependencyInjection.cs`](https://github.com/marraia/poc-eventsourcing-library/blob/main/src/Payments.Infrastructure/DependencyInjection.cs),
+[`InvoiceCommands.cs`](https://github.com/marraia/poc-eventsourcing-library/blob/main/src/Payments.Application/Invoices/InvoiceCommands.cs). Detalhes: seção 3.
+
+### B. Event Sourcing puro: entidade nova, os eventos são a fonte da verdade
+
+**1. Declare os eventos** com todos os dados do fato (eles são a única fonte do estado):
+
+```csharp
+[EventType("order-placed",     Kind = ChangeKind.Created)]  public sealed record OrderPlaced(Guid OrderId, Guid CustomerId) : IDomainEvent;
+[EventType("order-item-added", Kind = ChangeKind.Amended)]  public sealed record OrderItemAdded(string Sku, int Quantity, decimal UnitPrice) : IDomainEvent;
+[EventType("order-deleted",    Kind = ChangeKind.Deleted)]  public sealed record OrderDeleted(string Reason) : IDomainEvent, IHasReason;
+[EventType("order-restored",   Kind = ChangeKind.Restored)] public sealed record OrderRestored(string? Reason) : IDomainEvent, IHasReason;
+```
+
+**2. Escreva o agregado:** os comandos validam e chamam `Raise`; o `When` só aplica; `ToState()` é o que aparece no
+histórico (seção 2.1):
+
+```csharp
+public sealed class Order : AggregateRoot<Guid>, IHasState<OrderState>
+{
+    private Order() { }   // usado pela biblioteca para reconstruir
+
+    public static Order Place(Guid id, Guid customerId)
+    {
+        var order = new Order();
+        order.Raise(new OrderPlaced(id, customerId));
+        return order;
+    }
+
+    public void AddItem(string sku, int qty, decimal price)
+    {
+        if (Status != OrderStatus.Open) throw new DomainException("Pedido fechado.");   // regra
+        Raise(new OrderItemAdded(sku, qty, price));                                    // fato
+    }
+
+    protected override void When(IDomainEvent e) { /* só atribuições, por tipo de evento */ }
+
+    public OrderState ToState() => new(Id, CustomerId, Total, Status);
+}
+```
+
+**3. Registre** o agregado (sem tabela de estado; a projeção é opcional):
+
+```csharp
+services.AddEventSourcing(es => es
+    .UseMarraiaMySql()
+    .AddEventTypesFromAssemblyContaining<OrderPlaced>()
+    .AddEventSourced<Order, Guid>("order", s => s
+        .PartitionBy(o => o.CustomerId)
+        .Project<OrdersReadProjection>()));                // opcional: tabela de leitura na mesma transação
+```
+
+**4. Nos comandos**, use o repositório (sem Unit of Work, sem `RecordAsync`):
+
+```csharp
+await orders.CreateAsync(Order.Place(Guid.CreateVersion7(), customerId), ct);
+await orders.UpdateAsync(orderId, o => o.AddItem(sku, qty, price), expectedVersion, ct);   // 409 se a versão mudou
+```
+
+**5. Leia:** `orders.GetAsync(id)` (estado atual), `orders.FindAtVersionAsync(id, n)` (viagem no tempo) e
+`IEventHistory<OrderState, Guid>` (histórico, diff, auditoria, excluídos), igual ao outro modo.
+
+**6. Projeções:** implemente `IRelationalInlineProjection<Order>` gravando a partir do estado do agregado e reconstrua
+quando precisar com `IProjectionRebuilder<Order>.RebuildAsync()` (seção 2.4).
+
+Na POC: [`Order.cs`](https://github.com/marraia/poc-eventsourcing-library/blob/main/src/Payments.Domain/Orders/Order.cs),
+[`OrderUseCases.cs`](https://github.com/marraia/poc-eventsourcing-library/blob/main/src/Payments.Application/Orders/OrderUseCases.cs),
+[`OrdersReadProjection.cs`](https://github.com/marraia/poc-eventsourcing-library/blob/main/src/Payments.Infrastructure/Orders/OrdersReadProjection.cs). Detalhes: seção 2.
+
+### Resumo
+
+| | A. Histórico de eventos | B. Event Sourcing puro |
+|---|---|---|
+| Registro | `AddEventJournal<TState, TKey>` | `AddEventSourced<TAggregate, TKey>` |
+| Você escreve | o estado (record), os eventos e um `RecordAsync` por comando | os eventos e o agregado (regras + `When`) |
+| A biblioteca grava | o evento ao lado da sua gravação | os eventos e as projeções |
+| Seu acesso a dados | continua igual | não existe para o estado (só projeções, se quiser) |
+| Leitura do histórico | `IEventHistory<TState, TKey>` | `IEventHistory<TState, TKey>` |
+
+---
+
 ## 1. Conceitos comuns aos dois modos
 
 ### 1.1 Eventos
@@ -350,7 +487,7 @@ public sealed class AmendPaymentHandler(
         using var uow = unitOfWork.BeginTransaction();
 
         await paymentRepository.UpdateAsync(cmd.PaymentId, cmd.Amount, cmd.Description);
-        await journal.RecordAsync(cmd.PaymentId, new PaymentAmended(cmd.Reason), ct);
+        await journal.RecordAsync(cmd.PaymentId, new PaymentAmended(cmd.Reason), cancellationToken: ct);
 
         uow.Commit();                                // tabela + evento: tudo ou nada
     }
