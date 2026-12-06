@@ -157,15 +157,15 @@
 </nav>
 <main>
   <h1>Como usar a Marraia.EventSourcing</h1>
-<div class="callout"><p><strong>Estado:</strong> guia da <strong>API planejada para o MVP</strong>. A biblioteca está na Fase 0 (estrutura, formato JSON e schema); os exemplos abaixo mostram como ela será usada e servem de especificação. Nomes podem mudar até a versão 1.0.</p></div>
+<div class="callout"><p><strong>Estado:</strong> MVP. Implementados e testados (MySQL): o modo <strong>Histórico de eventos</strong> (estilo B) e o modo <strong>Event Sourcing</strong> (agregado, repositório, projeções inline e reconstrução). Ainda não: o estilo A, <code>ProjectState</code> e <code>ProjectAsync</code>. Nomes podem mudar até a versão 1.0.</p></div>
 <p>A biblioteca tem <strong>dois modos</strong>, sobre o mesmo núcleo. Escolha por entidade, não por sistema: os dois podem conviver na mesma aplicação.</p>
 <table>
 <tr><th></th><th><strong>Event Sourcing</strong></th><th><strong>Histórico de eventos</strong></th></tr>
 <tr><td>Para quê</td><td>entidade nova, sem tabela legada</td><td>entidade que <strong>já tem uma tabela</strong> da qual outros processos dependem</td></tr>
 <tr><td>Fonte da verdade do estado</td><td><strong>os eventos</strong></td><td><strong>a tabela</strong></td></tr>
 <tr><td>Fonte da verdade do histórico</td><td>os eventos</td><td>os eventos</td></tr>
-<tr><td>A tabela muda de estrutura?</td><td>a tabela de estado é criada e gerida pela biblioteca</td><td><strong>nunca</strong>: a biblioteca só lê e grava as colunas mapeadas</td></tr>
-<tr><td>Quem grava o estado</td><td>a biblioteca (projeção dos eventos)</td><td><strong>o seu sistema</strong> (estilo B) ou a biblioteca (estilo A)</td></tr>
+<tr><td>A tabela muda de estrutura?</td><td>não há tabela de estado obrigatória; projeções são tabelas suas</td><td><strong>nunca</strong>: a biblioteca só lê e grava as colunas mapeadas</td></tr>
+<tr><td>Quem grava o estado</td><td>a biblioteca (eventos e projeções)</td><td><strong>o seu sistema</strong> (estilo B) ou a biblioteca (estilo A)</td></tr>
 <tr><td>Exclusão</td><td>um evento; o estado deixa de mostrar o registro</td><td>DELETE físico ou lógico <strong>na sua tabela</strong>, como hoje</td></tr>
 <tr><td>Mudanças feitas direto no banco</td><td>não existem (só a biblioteca grava)</td><td>detectadas e registradas como "fora do sistema"</td></tr>
 <tr><td>Histórico, comparação, viagem no tempo, auditoria</td><td>sim</td><td>sim</td></tr>
@@ -223,87 +223,119 @@ public sealed record PaymentAmended(string Reason) : IDomainEvent, IHasReason;</
 <p><code>AddEventTypesFromAssemblyContaining</code> registra todos os eventos com <code>[EventType]</code> do assembly. O startup falha se houver evento sem o atributo, nome repetido ou upcaster faltando: erro de configuração aparece no deploy, não em produção.</p>
 <p>---</p>
 <h2 id="s2">2. Modo Event Sourcing</h2>
-<p>Os eventos <strong>são</strong> a entidade. O estado atual é calculado a partir deles e, se você quiser uma tabela para consultas, ela é uma <strong>projeção</strong> que a biblioteca cria e pode reconstruir a qualquer momento.</p>
+<p>Os eventos <strong>são</strong> a entidade. O estado atual é calculado a partir deles. Não existe tabela de estado obrigatória: se você quiser uma tabela para consultas, ela é uma <strong>projeção</strong> atualizada na mesma transação e que pode ser reconstruída a qualquer momento a partir dos eventos.</p>
+<p>Usa as mesmas tabelas do outro modo: <code>es_streams</code> (versão e trava de cada entidade, sem cópia de linha nem impressão digital) e <code>es_events</code> (ou <code>es_outbox</code>, com os eventos em outro banco). Nenhuma tabela nova.</p>
 <h3>2.1 O agregado</h3>
-<pre><code>public sealed class Invoice : AggregateRoot&lt;Guid&gt;, IHasState&lt;InvoiceState&gt;
+<pre><code>public sealed record OrderState(Guid OrderId, Guid CustomerId, decimal Total, OrderStatus Status);
+
+public sealed class Order : AggregateRoot&lt;Guid&gt;, IHasState&lt;OrderState&gt;
 {
+    private Order() { }   // a biblioteca usa este construtor para reconstruir (pode ser privado)
+
     public Guid CustomerId { get; private set; }
     public decimal Total { get; private set; }
-    public InvoiceStatus Status { get; private set; }
+    public OrderStatus Status { get; private set; }
 
     // Comandos: validam as regras e emitem eventos. Nunca alteram o estado diretamente.
-    public static Invoice Issue(Guid id, Guid customerId, decimal total)
+    public static Order Place(Guid id, Guid customerId)
     {
-        if (total &lt;= 0) throw new DomainException("Total precisa ser positivo.");
-        var invoice = new Invoice();
-        invoice.Raise(new InvoiceIssued(id, customerId, total));
-        return invoice;
+        var order = new Order();
+        order.Raise(new OrderPlaced(id, customerId));
+        return order;
     }
 
-    public void Cancel(string reason)
+    public void AddItem(string sku, decimal price)
     {
-        if (Status == InvoiceStatus.Cancelled) throw new DomainException("Fatura já cancelada.");
-        Raise(new InvoiceCancelled(reason));
+        if (Status != OrderStatus.Open) throw new DomainException("Pedido fechado.");
+        Raise(new OrderItemAdded(sku, price));
     }
+
+    public void Cancel(string reason) =&gt; Raise(new OrderCancelled(reason));   // Kind = Deleted
+    public void Reopen(string reason) =&gt; Raise(new OrderReopened(reason));    // Kind = Restored
 
     // When: só aplica o fato. Sem validação, sem DateTime.Now, sem efeitos colaterais.
     protected override void When(IDomainEvent e)
     {
         switch (e)
         {
-            case InvoiceIssued x: Id = x.InvoiceId; CustomerId = x.CustomerId; Total = x.Total; Status = InvoiceStatus.Open; break;
-            case InvoiceCancelled: Status = InvoiceStatus.Cancelled; break;
+            case OrderPlaced x: Id = x.OrderId; CustomerId = x.CustomerId; Status = OrderStatus.Open; break;
+            case OrderItemAdded x: Total += x.Price; break;
+            case OrderCancelled: Status = OrderStatus.Cancelled; break;
+            case OrderReopened: Status = OrderStatus.Open; break;
         }
     }
 
-    public InvoiceState ToState() =&gt; new(Id, CustomerId, Total, Status);
+    // O estado que aparece no histórico, na comparação entre versões e na auditoria.
+    public OrderState ToState() =&gt; new(Id, CustomerId, Total, Status);
 }</code></pre>
-<p>A regra de ouro: <strong>o comando decide, o <code>When</code> aplica.</strong> O <code>When</code> roda de novo toda vez que a entidade é lida, então ele não pode ter lógica que dependa do momento ou falhar.</p>
+<p>A regra de ouro: <strong>o comando decide, o <code>When</code> aplica.</strong> O <code>When</code> roda de novo toda vez que a entidade é lida, então ele não pode ter lógica que dependa do momento ou falhar. A base cuida de <code>Id</code>, <code>Version</code> e <code>IsDeleted</code> (pelo <code>Kind</code> do evento).</p>
 <h3>2.2 Configuração</h3>
-<pre><code>es.AddEventSourced&lt;Invoice, Guid&gt;("invoice", s =&gt; s
-    .PartitionBy(i =&gt; i.CustomerId)                   // agrupa a auditoria por cliente
-    .ProjectState&lt;InvoiceState&gt;("invoice_state")      // opcional: tabela de leitura, criada pela biblioteca
-    .Project&lt;InvoiceSummaryProjection&gt;()              // opcional: projeção própria, na mesma transação
-    .ProjectAsync&lt;RevenueByDayProjection&gt;());         // opcional (v1): projeção em segundo plano</code></pre>
-<p>Sem nenhuma projeção, o estado vem só da leitura dos eventos, o que basta para muitos casos.</p>
+<pre><code>es.AddEventSourced&lt;Order, Guid&gt;("order", s =&gt; s
+    .PartitionBy(o =&gt; o.CustomerId)            // agrupa a auditoria por cliente
+    .Project&lt;OrderSummaryProjection&gt;());       // opcional: tabela de leitura, na mesma transação</code></pre>
+<p>Sem nenhuma projeção, o estado vem só da leitura dos eventos, o que basta para muitos casos. Implementando <code>IHasState&lt;TState&gt;</code>, o agregado ganha também o <code>IEventHistory&lt;TState, TKey&gt;</code> (seção 4).</p>
 <h3>2.3 Comandos</h3>
-<pre><code>public sealed class CancelInvoiceHandler(IAggregateRepository&lt;Invoice, Guid&gt; invoices)
+<pre><code>public sealed class AddItemHandler(IAggregateRepository&lt;Order, Guid&gt; orders)
 {
-    public Task Handle(CancelInvoice cmd, CancellationToken ct) =&gt;
-        invoices.UpdateAsync(cmd.InvoiceId,
-            invoice =&gt; invoice.Cancel(cmd.Reason),
-            ExpectedVersion.Exact(cmd.ExpectedVersion), ct);
+    public Task&lt;long&gt; Handle(AddItem cmd, CancellationToken ct) =&gt;
+        orders.UpdateAsync(cmd.OrderId, order =&gt; order.AddItem(cmd.Sku, cmd.Price), cmd.ExpectedVersion, ct);
 }
 
-// criação
-await invoices.CreateAsync(Invoice.Issue(Guid.NewGuid(), customerId, 150.00m), ct);</code></pre>
+// criação (falha com ConcurrencyException se o id já foi usado)
+await orders.CreateAsync(Order.Place(Guid.NewGuid(), customerId), ct);
+
+// leitura
+var order  = await orders.GetAsync(id, ct);             // 404 (StreamNotFoundException) se não existe ou está excluído
+var any    = await orders.FindAsync(id, ct);            // inclusive excluído (order.IsDeleted)
+var before = await orders.FindAtVersionAsync(id, 2, ct); // viagem no tempo</code></pre>
 <p>Numa única transação, o <code>UpdateAsync</code>:</p>
 <ol>
-<li>lê os eventos e reconstrói a fatura;</li>
+<li>trava a entidade (<code>es_streams</code>), lê os eventos e reconstrói o agregado;</li>
 <li>confere a versão esperada (outro usuário alterou antes? → <code>ConcurrencyException</code>, que vira <strong>409</strong>);</li>
-<li>executa o comando;</li>
-<li>grava os novos eventos e atualiza as projeções inline.</li>
+<li>executa o comando (a regra é do agregado);</li>
+<li>grava os novos eventos, atualiza <code>es_streams</code> e as projeções inline.</li>
 </ol>
-<p>Se qualquer passo falhar, nada é gravado.</p>
-<h3>2.4 Projeções</h3>
-<pre><code>public sealed class InvoiceSummaryProjection : IRelationalInlineProjection&lt;Invoice&gt;
+<p>Se qualquer passo falhar, nada é gravado. A transação é a da aplicação, se houver uma aberta (por exemplo, o <code>IUnitOfWork</code> do <code>Marraia.MySql</code> ou <code>IEventStoreTransaction.Enlist</code>); senão, a biblioteca abre a sua.</p>
+<h3>2.4 Projeções inline</h3>
+<pre><code>public sealed class OrderSummaryProjection : IRelationalInlineProjection&lt;Order&gt;
 {
-    public async Task ApplyAsync(RelationalProjectionContext ctx, Invoice invoice,
+    public async Task ApplyAsync(RelationalProjectionContext ctx, Order order,
                                  IReadOnlyList&lt;StoredEvent&gt; events, CancellationToken ct)
     {
         // ctx.Connection e ctx.Transaction: a mesma transação dos eventos
+        // grave a partir do estado do agregado: upsert, ou DELETE quando order.IsDeleted
     }
-}</code></pre>
+}
+
+// reconstruir (projeção nova, corrigida ou perdida): uma transação por entidade
+await services.GetRequiredService&lt;IProjectionRebuilder&lt;Order&gt;&gt;().RebuildAsync(ct);</code></pre>
+<p>A tabela da projeção é sua (criada por GMUD, como qualquer tabela). Grave sempre <strong>a partir do estado do agregado</strong> (e não somando os eventos novos): assim a projeção é idempotente e a reconstrução funciona sem código extra. Projeção <strong>nunca</strong> é usada para validar regra de negócio; a regra fica no agregado.</p>
 <table>
-<tr><th></th><th>Inline (<code>Project</code>)</th><th>Em segundo plano (<code>ProjectAsync</code>, v1)</th></tr>
+<tr><th></th><th>Inline (<code>Project</code>, disponível)</th><th>Em segundo plano (<code>ProjectAsync</code>, v1)</th></tr>
 <tr><td>Atualização</td><td>na mesma transação</td><td>segundos depois</td></tr>
 <tr><td>Abrange</td><td>uma entidade por vez</td><td>qualquer conjunto de entidades e eventos</td></tr>
 <tr><td>Custo</td><td>aumenta o tempo do comando</td><td>não afeta o comando</td></tr>
-<tr><td>Reconstrução</td><td><code>ProjectState</code>: sim</td><td>sim</td></tr>
+<tr><td>Reconstrução</td><td><code>IProjectionRebuilder</code></td><td>sim</td></tr>
 </table>
-<p>Projeção <strong>nunca</strong> é usada para validar regra de negócio; a regra fica no agregado.</p>
+<p>Ainda não implementado: <code>ProjectState&lt;TState&gt;(tabela)</code> (tabela de leitura criada pela biblioteca) e <code>ProjectAsync</code>.</p>
 <h3>2.5 Exclusão</h3>
-<p>Em Event Sourcing nada é apagado: a exclusão é um evento (<code>InvoiceDeleted</code>, <code>Kind = Deleted</code>). A projeção deixa de mostrar o registro, e restaurar é outro evento. O histórico completo continua disponível.</p>
+<p>Em Event Sourcing nada é apagado: a exclusão é um evento (<code>Kind = Deleted</code>). <code>GetAsync</code> passa a responder 404, a projeção deixa de mostrar o registro, e o agregado excluído só aceita um evento de restauração (<code>Kind = Restored</code>); qualquer outro vira <code>StreamNotFoundException</code>. O histórico completo continua disponível, inclusive em <code>GetDeletedAsync</code>.</p>
+<h3>2.6 Com os eventos em outro banco</h3>
+<p>Funciona igual (<code>UseSeparateMySqlEventLog</code>): os eventos vão para a outbox na transação e chegam ao outro banco em segundos. A diferença para o Histórico de eventos: aqui <strong>o estado vem dos eventos</strong>, então <strong>gravar e ler o agregado dependem do banco dos eventos estar no ar</strong> (a biblioteca lê o log mais o que ainda está na outbox). No Histórico de eventos, só a leitura do histórico depende dele.</p>
+<h3>2.7 Diferença para o modo Histórico de eventos</h3>
+<table>
+<tr><th></th><th>Histórico de eventos (<code>AddEventJournal</code>)</th><th>Event Sourcing (<code>AddEventSourced</code>)</th></tr>
+<tr><td>Fonte da verdade do estado</td><td>a sua tabela</td><td>os eventos</td></tr>
+<tr><td>Quem grava o estado</td><td>o seu sistema (<code>RecordAsync</code> ao lado)</td><td>a biblioteca (eventos + projeções)</td></tr>
+<tr><td>Regras de negócio</td><td>no seu código, onde já estão</td><td>no agregado (<code>Raise</code> / <code>When</code>)</td></tr>
+<tr><td>O evento guarda</td><td>intenção + cópia da linha</td><td>só a intenção (o estado é recalculado)</td></tr>
+<tr><td>Estado numa versão antiga</td><td>da cópia da linha</td><td>reaplicando os eventos até a versão</td></tr>
+<tr><td>Concorrência</td><td>versão em <code>es_streams</code> + a do seu sistema</td><td>versão em <code>es_streams</code> (<code>expectedVersion</code>)</td></tr>
+<tr><td>Exclusão</td><td>DELETE físico na tabela + evento</td><td>só o evento</td></tr>
+<tr><td>Mudanças feitas direto no banco</td><td>detectadas (reconciliação, <code>SyncAsync</code>)</td><td>não existem</td></tr>
+<tr><td>Restauração</td><td><code>RestoreRowAsync</code> recria a linha</td><td>um evento <code>Kind = Restored</code></td></tr>
+<tr><td>Com os eventos em outro banco</td><td>gravar não depende dele</td><td>gravar e ler dependem dele</td></tr>
+</table>
 <p>---</p>
 <h2 id="s3">3. Modo Histórico de eventos</h2>
 <p>A tabela continua sendo a verdade do estado e <strong>não muda de estrutura</strong>. A biblioteca grava, ao lado dela, um evento para cada mudança, com intenção, autor, motivo e o estado depois da mudança.</p>

@@ -2,8 +2,9 @@
 
 Biblioteca .NET para **Event Sourcing** e **Histórico de eventos**, para qualquer domínio.
 
-> **Estado: MVP em andamento.** Pronto e testado: modo Histórico de eventos (estilo B), ponte `Marraia.MySql`,
-> histórico/diff/auditoria, reconciliação, carga inicial e **eventos no mesmo banco ou em outro banco (outbox)**.
+> **Estado: MVP em andamento.** Pronto e testado: modo Histórico de eventos (estilo B), **modo Event Sourcing**
+> (agregado, repositório, projeções inline), ponte `Marraia.MySql`, histórico/diff/auditoria, reconciliação, carga
+> inicial e **eventos no mesmo banco ou em outro banco (outbox)**.
 > Ainda não há pacote publicado; a [POC](https://github.com/marraia/poc-eventsourcing-library) usa a biblioteca como submódulo.
 
 ## Dois modos, o mesmo núcleo
@@ -52,7 +53,7 @@ Postgres (com ponte para `Marraia.Postgres`) na v1; Mongo (com ponte para `Marra
 | Fase | Conteúdo |
 |---|---|
 | **Fase 0** ✅ | repositório, CI, versões centralizadas, formato JSON congelado (testes golden), schema MySQL versionado e pronto para particionamento |
-| **MVP** (em andamento) | ✅ estilo B + ponte `Marraia.MySql`, histórico/diff/auditoria, reconciliação, carga inicial; ✅ eventos em outro banco MySQL (outbox, antecipado da v1); falta: modo Event Sourcing, estilo A. Escopo completo: MySQL: os dois modos, estilo B (`RecordAsync`) com ponte `Marraia.MySql`, histórico/diff/auditoria, reconciliação, carga inicial, script para GMUD; a POC passa a usar a biblioteca |
+| **MVP** (em andamento) | ✅ estilo B + ponte `Marraia.MySql`, histórico/diff/auditoria, reconciliação, carga inicial; ✅ eventos em outro banco MySQL (outbox, antecipado da v1); ✅ modo Event Sourcing (agregado, repositório, projeções inline e reconstrução); falta: estilo A, `ProjectState`. Escopo completo: MySQL: os dois modos, estilo B (`RecordAsync`) com ponte `Marraia.MySql`, histórico/diff/auditoria, reconciliação, carga inicial, script para GMUD; a POC passa a usar a biblioteca |
 | **v1** | histórico em Postgres/Mongo (outbox), projeções em segundo plano, Postgres, dados pessoais (crypto-shredding), RabbitMQ, NuGet |
 | **v2** | Mongo, Pub/Sub, arquivamento (Google Datastream fica fora da biblioteca: [ADR-0006](docs/adr/0006-datastream-fora-da-biblioteca.md)) |
 

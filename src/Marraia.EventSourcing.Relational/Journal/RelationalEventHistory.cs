@@ -7,36 +7,52 @@ using Marraia.EventSourcing.Relational.EventLog;
 namespace Marraia.EventSourcing.Relational.Journal;
 
 /// <summary>
+/// Como o estado de cada versão é obtido: no Histórico de eventos, da cópia da linha; no Event Sourcing, reaplicando
+/// os eventos no agregado.
+/// </summary>
+internal sealed class HistoryShape<TState>(string streamType, StateComparer<TState> comparer, Func<Func<StoredEvent, TState?>> newStateReader)
+{
+    public string StreamType { get; } = streamType;
+    public StateComparer<TState> Comparer { get; } = comparer;
+    /// <summary>Um leitor novo por entidade (o do Event Sourcing guarda o agregado sendo reconstruído).</summary>
+    public Func<StoredEvent, TState?> NewStateReader() => newStateReader();
+
+    public static HistoryShape<TState> ForJournal<TKey>(JournalDefinition<TState, TKey> definition) where TKey : notnull
+    {
+        var materializer = new StateMaterializer<TState, TKey>(definition);
+        return new HistoryShape<TState>(definition.StreamType,
+            new StateComparer<TState>(new[] { definition.Key.Property, definition.Partition?.Property }.OfType<string>()),
+            () => e => e.RowImage is { Count: > 0 } row ? materializer.Create(row) : default);
+    }
+}
+
+/// <summary>
 /// Leitura do histórico a partir do log de eventos (mesmo banco ou outro), com o estado de cada versão vindo da cópia
 /// da linha. Com o log em outro banco, os eventos ainda na outbox entram na resposta: quem acabou de gravar já vê.
 /// </summary>
 internal sealed class RelationalEventHistory<TState, TKey> : IEventHistory<TState, TKey> where TKey : notnull
 {
-    private readonly JournalDefinition<TState, TKey> _def;
+    private readonly HistoryShape<TState> _shape;
     private readonly IEventLog _log;
     private readonly EventLogPlacement _placement;
     private readonly IEventStoreConnections _connections;
     private readonly EventTypeRegistry _registry;
-    private readonly StateMaterializer<TState, TKey> _materializer;
-    private readonly StateComparer<TState> _comparer;
 
-    public RelationalEventHistory(JournalDefinition<TState, TKey> definition, IEventLog log, EventLogPlacement placement,
+    public RelationalEventHistory(HistoryShape<TState> shape, IEventLog log, EventLogPlacement placement,
         IEventStoreConnections connections, EventTypeRegistry registry)
     {
-        _def = definition;
+        _shape = shape;
         _log = log;
         _placement = placement;
         _connections = connections;
         _registry = registry;
-        _materializer = new StateMaterializer<TState, TKey>(definition);
-        _comparer = new StateComparer<TState>(new[] { definition.Key.Property, definition.Partition?.Property }.OfType<string>());
     }
 
-    public string StreamType => _def.StreamType;
+    public string StreamType => _shape.StreamType;
 
     public async Task<EntityHistory<TState>?> GetAsync(TKey id, CancellationToken cancellationToken = default)
     {
-        var streamId = JournalDefinition<TState, TKey>.KeyToText(id);
+        var streamId = Text.InvariantText.Format(id)!;
         var pending = await PendingAsync([streamId], cancellationToken).ConfigureAwait(false);   // antes do log: nada escapa entre as duas leituras
         var stored = await _log.ReadStreamAsync(StreamType, streamId, cancellationToken).ConfigureAwait(false);
         var events = Merge(stored, pending);
@@ -93,25 +109,7 @@ internal sealed class RelationalEventHistory<TState, TKey> : IEventHistory<TStat
         events.GroupBy(e => e.StreamId).Select(g => Build(g.ToList())).ToList();
 
     private EntityHistory<TState> Build(IReadOnlyList<EventRecord> events) =>
-        EntityHistoryBuilder.Build(events.Select(ToStored).ToList(),
-            e => e.RowImage is { Count: > 0 } row ? _materializer.Create(row) : default, _comparer);
+        EntityHistoryBuilder.Build(events.Select(e => ToStored(e, _registry)).ToList(), _shape.NewStateReader(), _shape.Comparer);
 
-    private StoredEvent ToStored(EventRecord e)
-    {
-        var info = _registry.Find(e.EventType);
-        return new StoredEvent(
-            Position: e.Position,
-            EventId: e.EventId,
-            StreamType: e.StreamType,
-            StreamId: e.StreamId,
-            Version: e.Version,
-            PartitionKey: e.PartitionKey,
-            EventType: e.EventType,
-            SchemaVersion: e.SchemaVersion,
-            Kind: info?.Kind ?? ChangeKind.Other,
-            Data: _registry.Deserialize(e.EventType, e.Data),
-            RawData: e.Data,
-            Metadata: new EventMetadata(e.OccurredAt, e.PerformedBy ?? "", e.CorrelationId ?? "", e.CausationId, e.Source),
-            RowImage: JournalEngine<TState, TKey>.Deserialize(e.RowImage));
-    }
+    private static StoredEvent ToStored(EventRecord e, EventTypeRegistry registry) => StoredEvents.From(e, registry);
 }

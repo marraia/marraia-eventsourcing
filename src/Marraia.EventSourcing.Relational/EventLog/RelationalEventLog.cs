@@ -80,6 +80,10 @@ internal sealed class RelationalEventLog(Func<DbConnection> connect, ISqlDialect
     public static EventRecord FromPayload(string payload) =>
         JsonSerializer.Deserialize<EventRecord>(payload, EventJson.Options) ?? throw new EventSourcingException("Evento inválido na outbox.");
 
+    /// <summary>Eventos de uma entidade lidos numa conexão e transação já abertas (log no mesmo banco).</summary>
+    public static Task<List<EventRecord>> ReadStreamInAsync(DbConnection c, DbTransaction? tx, string streamType, string streamId, CancellationToken ct) =>
+        Db.ListAsync(c, tx, $"{Columns} WHERE stream_type = @t AND stream_id = @id ORDER BY version", Map, ct, ("@t", streamType), ("@id", streamId));
+
     private async Task<IReadOnlyList<EventRecord>> ReadAsync(string query, CancellationToken ct, params (string, object?)[] parameters)
     {
         await using var c = connect();
@@ -153,7 +157,8 @@ internal static class Outbox
             ("@v", record.Version), ("@payload", RelationalEventLog.ToPayload(record)), ("@at", Db.ToDb(record.OccurredAt)));
 
     /// <summary>Eventos ainda não entregues (para o histórico não "esconder" o que acabou de ser gravado).</summary>
-    public static async Task<List<EventRecord>> PendingAsync(DbConnection c, string streamType, IReadOnlyCollection<string>? streamIds, CancellationToken ct)
+    public static async Task<List<EventRecord>> PendingAsync(DbConnection c, string streamType, IReadOnlyCollection<string>? streamIds, CancellationToken ct,
+        DbTransaction? tx = null)
     {
         var filter = "";
         (string, object?)[] parameters = [("@d", Destination), ("@t", streamType)];
@@ -164,7 +169,7 @@ internal static class Outbox
             filter = $" AND stream_id IN ({string.Join(", ", names)})";
             parameters = [.. parameters, .. streamIds.Select((id, i) => (names[i], (object?)id))];
         }
-        var payloads = await Db.ListAsync(c, null,
+        var payloads = await Db.ListAsync(c, tx,
             $"SELECT payload FROM es_outbox WHERE destination = @d AND delivered_at IS NULL AND stream_type = @t{filter} ORDER BY id",
             r => Db.Text(r, 0)!, ct, parameters).ConfigureAwait(false);
         return payloads.Select(RelationalEventLog.FromPayload).ToList();

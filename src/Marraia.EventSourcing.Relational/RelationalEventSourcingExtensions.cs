@@ -1,4 +1,7 @@
+using System.Reflection;
+using Marraia.EventSourcing.Aggregates;
 using Marraia.EventSourcing.DependencyInjection;
+using Marraia.EventSourcing.Relational.Aggregates;
 using System.Data.Common;
 using Marraia.EventSourcing.History;
 using Marraia.EventSourcing.Journal;
@@ -41,28 +44,83 @@ public static class RelationalEventSourcingExtensions
         s.AddSingleton<IJournalRegistration>(new JournalRegistration<TState, TKey>(definition));
         s.TryAddSingleton<JournalEngine<TState, TKey>>();
         s.TryAddScoped<IEventJournal<TState, TKey>, RelationalEventJournal<TState, TKey>>();
+        s.AddSingleton(HistoryShape<TState>.ForJournal(definition));
         s.TryAddScoped<IEventHistory<TState, TKey>, RelationalEventHistory<TState, TKey>>();
         s.AddScoped<IExternalChangeCapture, RelationalExternalChangeCapture<TState, TKey>>();
         return builder;
     }
 
     /// <summary>
-    /// Cada tabela tem o seu journal: nome (stream type), tabela e tipo do estado não podem se repetir. O journal e o
-    /// histórico são resolvidos pelo tipo do estado, e o nome fica gravado em todos os eventos.
+    /// Modo <b>Event Sourcing</b>: os eventos são a fonte da verdade do agregado; não há tabela de estado obrigatória.
+    /// Se o agregado implementa <see cref="IHasState{TState}"/>, o histórico, a comparação entre versões e a auditoria
+    /// (<c>IEventHistory&lt;TState, TKey&gt;</c>) ficam disponíveis como no modo Histórico de eventos.
     /// </summary>
-    private static void EnsureNotRegistered(IServiceCollection services, string streamType, string table, Type stateType)
+    /// <param name="builder">Configuração.</param>
+    /// <param name="streamType">Nome estável do tipo de entidade (ex.: <c>invoice</c>). Nunca mude depois de gravar.</param>
+    /// <param name="configure">Agrupamento da auditoria e projeções inline.</param>
+    public static EventSourcingBuilder AddEventSourced<TAggregate, TKey>(this EventSourcingBuilder builder, string streamType,
+        Action<EventSourcedBuilder<TAggregate, TKey>>? configure = null)
+        where TAggregate : AggregateRoot<TKey> where TKey : notnull
     {
-        foreach (var other in services.Where(d => d.ServiceType == typeof(IJournalRegistration))
-                     .Select(d => d.ImplementationInstance).OfType<IJournalRegistration>())
+        ArgumentNullException.ThrowIfNull(builder);
+        ArgumentException.ThrowIfNullOrWhiteSpace(streamType);
+        if (!AggregateFactory<TAggregate>.CanCreate)
+            throw new EventSourcingUsageException($"{typeof(TAggregate).Name} precisa de um construtor sem parâmetros (pode ser privado): a biblioteca o usa para reconstruir o agregado.");
+
+        var definition = new EventSourcedDefinition<TAggregate, TKey>(streamType);
+        configure?.Invoke(new EventSourcedBuilder<TAggregate, TKey>(definition));
+
+        var stateType = typeof(TAggregate).GetInterfaces()
+            .FirstOrDefault(i => i.IsGenericType && i.GetGenericTypeDefinition() == typeof(IHasState<>))?.GetGenericArguments()[0];
+        var s = builder.Services;
+        EnsureNotRegistered(s, streamType, null, stateType);
+        AddRelationalCore(s);
+        s.AddSingleton(definition);
+        s.AddSingleton(new StreamRegistration(streamType, null, stateType));
+        s.TryAddScoped<RelationalAggregateRepository<TAggregate, TKey>>();
+        s.TryAddScoped<IAggregateRepository<TAggregate, TKey>>(sp => sp.GetRequiredService<RelationalAggregateRepository<TAggregate, TKey>>());
+        s.TryAddScoped<IProjectionRebuilder<TAggregate>>(sp => sp.GetRequiredService<RelationalAggregateRepository<TAggregate, TKey>>());
+        foreach (var projection in definition.Projections) s.TryAddScoped(projection);
+        if (stateType is not null)
+            typeof(RelationalEventSourcingExtensions).GetMethod(nameof(AddAggregateHistory), BindingFlags.NonPublic | BindingFlags.Static)!
+                .MakeGenericMethod(typeof(TAggregate), stateType, typeof(TKey)).Invoke(null, [s, streamType]);
+        return builder;
+    }
+
+    private static void AddAggregateHistory<TAggregate, TState, TKey>(IServiceCollection s, string streamType)
+        where TAggregate : IHasState<TState>, IEventSourcedAggregate where TKey : notnull
+    {
+        s.AddSingleton(AggregateHistory.Shape<TAggregate, TState>(streamType));
+        s.TryAddScoped<IEventHistory<TState, TKey>, RelationalEventHistory<TState, TKey>>();
+    }
+
+    /// <summary>
+    /// Cada tipo de entidade (journal ou agregado) tem nome, tabela e tipo de estado próprios. O journal e o histórico
+    /// são resolvidos pelo tipo do estado, e o nome fica gravado em todos os eventos.
+    /// </summary>
+    private static void EnsureNotRegistered(IServiceCollection services, string streamType, string? table, Type? stateType)
+    {
+        var existing = services.Select(d => d.ImplementationInstance).Select(i => i switch
         {
+            IJournalRegistration j => new StreamRegistration(j.StreamType, j.Table, j.StateType),
+            StreamRegistration r => r,
+            _ => null,
+        }).OfType<StreamRegistration>();
+
+        foreach (var other in existing)
+        {
+            var what = other.Table is null ? $"o agregado '{other.StreamType}'" : $"o journal '{other.StreamType}' (tabela '{other.Table}')";
             if (string.Equals(other.StreamType, streamType, StringComparison.Ordinal))
-                throw new EventSourcingUsageException($"Já existe um journal com o nome '{streamType}' (tabela '{other.Table}'). Cada tabela precisa de um nome próprio.");
-            if (string.Equals(other.Table, table, StringComparison.OrdinalIgnoreCase))
+                throw new EventSourcingUsageException($"O nome '{streamType}' já é usado por {what}. Cada tipo de entidade precisa de um nome próprio.");
+            if (table is not null && string.Equals(other.Table, table, StringComparison.OrdinalIgnoreCase))
                 throw new EventSourcingUsageException($"A tabela '{table}' já está mapeada no journal '{other.StreamType}'. Mapeie cada tabela uma única vez.");
-            if (other.StateType == stateType)
-                throw new EventSourcingUsageException($"O tipo {stateType.Name} já é o estado do journal '{other.StreamType}'. Use um tipo de estado por tabela (o journal e o histórico são resolvidos por ele).");
+            if (stateType is not null && other.StateType == stateType)
+                throw new EventSourcingUsageException($"O tipo {stateType.Name} já é o estado de {what}. Use um tipo de estado por entidade (o histórico é resolvido por ele).");
         }
     }
+
+    /// <summary>Um tipo de entidade registrado (para as validações de nomes repetidos).</summary>
+    private sealed record StreamRegistration(string StreamType, string? Table, Type? StateType);
 
     /// <summary>Opções relacionais (schema no startup, espera pelo banco).</summary>
     public static EventSourcingBuilder ConfigureRelational(this EventSourcingBuilder builder, Action<RelationalEventStoreOptions> configure)
