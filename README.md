@@ -9,6 +9,9 @@ Biblioteca .NET para **Event Sourcing** e **Histórico de eventos**, para qualqu
 
 ## Dois modos, o mesmo núcleo
 
+Nunca trabalhou com Event Sourcing? Leia primeiro os **[Conceitos](docs/conceitos.md)**: partem de um sistema comum e
+mostram, com o mesmo exemplo, o que cada modo grava e por quê.
+
 | | **Event Sourcing** | **Histórico de eventos** |
 |---|---|---|
 | Para quê | entidade nova | entidade que **já tem uma tabela** da qual outros processos dependem |
@@ -32,7 +35,7 @@ es.UseMarraiaMySql()
   .UseSeparateMySqlEventLog(eventStoreConnectionString)   // opcional: sem esta linha, tudo no mesmo banco
 ```
 
-📖 **[Como usar cada modo](docs/como-usar.md)** (com passo a passo do Histórico de eventos e do Event Sourcing puro) ([HTML](docs/como-usar.html)) · **[ADR-0001](docs/adr/0001-dois-modos-sobre-o-mesmo-nucleo.md)** · **[ADR-0002](docs/adr/0002-eventos-no-mesmo-banco-ou-em-outro.md)** · **[ADR-0003](docs/adr/0003-exclusao-restauracao-e-id-reutilizado.md)** · **[ADR-0004](docs/adr/0004-schema-por-papel-do-banco.md)** · **[ADR-0005](docs/adr/0005-reconciliacao-passada-completa.md)** · **[ADR-0006](docs/adr/0006-datastream-fora-da-biblioteca.md)**
+📖 **[Conceitos: o que é Event Sourcing e a diferença entre os dois modos](docs/conceitos.md)** ([HTML](docs/conceitos.html)) · **[Como usar cada modo](docs/como-usar.md)** (com passo a passo do Histórico de eventos e do Event Sourcing puro) ([HTML](docs/como-usar.html)) · **[ADR-0001](docs/adr/0001-dois-modos-sobre-o-mesmo-nucleo.md)** · **[ADR-0002](docs/adr/0002-eventos-no-mesmo-banco-ou-em-outro.md)** · **[ADR-0003](docs/adr/0003-exclusao-restauracao-e-id-reutilizado.md)** · **[ADR-0004](docs/adr/0004-schema-por-papel-do-banco.md)** · **[ADR-0005](docs/adr/0005-reconciliacao-passada-completa.md)** · **[ADR-0006](docs/adr/0006-datastream-fora-da-biblioteca.md)**
 
 ## Pacotes (planejados)
 

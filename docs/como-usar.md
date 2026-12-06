@@ -4,6 +4,9 @@
 > **Event Sourcing** (agregado, repositório, projeções inline e reconstrução). Ainda não: o estilo A, `ProjectState`
 > e `ProjectAsync`. Nomes podem mudar até a versão 1.0.
 
+> **Novo em Event Sourcing?** Comece pelos [Conceitos](conceitos.md): o que é Event Sourcing, o que é o Histórico de
+> eventos e a diferença entre os dois, com um exemplo do zero.
+
 A biblioteca tem **dois modos**, sobre o mesmo núcleo. Escolha por entidade, não por sistema: os dois podem
 conviver na mesma aplicação.
 

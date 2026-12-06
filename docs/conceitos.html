@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Conceitos: Event Sourcing e Histórico de eventos</title>
+<style>
+  :root {
+    --bg: #fbfaf7; --surface: #ffffff; --surface-2: #f3f1ec; --text: #1f2328; --muted: #5d636b;
+    --border: #e2ded6; --accent: #2f5bd3; --accent-soft: #e8eefc;
+    --ok: #1f7a4d; --ok-soft: #e3f4ea; --warn: #9a6200; --warn-soft: #fbf0d9;
+    --bad: #b3261e; --bad-soft: #fbe4e2; --info: #6b3fb5; --info-soft: #efe8fa;
+    --code-bg: #f5f3ee;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #15171a; --surface: #1d2024; --surface-2: #24282d; --text: #e6e6e3; --muted: #a0a6ad;
+      --border: #33383e; --accent: #8aa8ff; --accent-soft: #1f2a45;
+      --ok: #6fd3a0; --ok-soft: #173326; --warn: #f0c068; --warn-soft: #3a2e14;
+      --bad: #ff8f86; --bad-soft: #3d1c1a; --info: #c3a6ff; --info-soft: #2c2240;
+      --code-bg: #1a1c20;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.65 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  .layout { display: grid; grid-template-columns: 250px minmax(0, 1fr); max-width: 1180px; margin: 0 auto; }
+  nav {
+    position: sticky; top: 0; align-self: start; height: 100vh; overflow-y: auto;
+    padding: 32px 16px 32px 24px; border-right: 1px solid var(--border); font-size: 14px;
+  }
+  nav .brand { font-weight: 700; margin-bottom: 16px; font-size: 15px; }
+  nav ol { list-style: none; padding: 0; margin: 0; counter-reset: s; }
+  nav li { counter-increment: s; }
+  nav a { display: block; padding: 5px 8px; border-radius: 6px; color: var(--muted); text-decoration: none; }
+  nav a::before { content: counter(s) ". "; opacity: .6; }
+  nav a:hover { background: var(--surface-2); color: var(--text); }
+  main { padding: 40px 48px 80px; min-width: 0; }
+  @media (max-width: 900px) {
+    .layout { grid-template-columns: 1fr; }
+    nav { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--border); }
+    main { padding: 24px 20px 60px; }
+  }
+  h1 { font-size: 34px; line-height: 1.2; margin: 0 0 12px; letter-spacing: -.02em; }
+  h2 { font-size: 24px; margin: 56px 0 14px; padding-top: 8px; letter-spacing: -.01em; scroll-margin-top: 16px; }
+  h3 { font-size: 18px; margin: 28px 0 8px; }
+  p { margin: 10px 0; }
+  .lead { font-size: 18px; color: var(--muted); max-width: 760px; }
+  a { color: var(--accent); }
+  code { font: 13.5px/1.5 ui-monospace, "Cascadia Code", Consolas, monospace; background: var(--code-bg);
+         padding: 1px 5px; border-radius: 4px; border: 1px solid var(--border); }
+  pre { background: var(--code-bg); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px;
+        overflow-x: auto; margin: 12px 0; }
+  pre code { background: none; border: 0; padding: 0; font-size: 13px; }
+  .c { color: var(--muted); }
+  table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 14.5px; background: var(--surface);
+          border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { background: var(--surface-2); font-weight: 600; font-size: 13.5px; }
+  tr:last-child td { border-bottom: 0; }
+  .callout { border-left: 4px solid var(--accent); background: var(--accent-soft); padding: 12px 16px;
+             border-radius: 0 10px 10px 0; margin: 16px 0; }
+  .callout.warn { border-color: var(--warn); background: var(--warn-soft); }
+  .callout strong:first-child { display: block; margin-bottom: 2px; }
+  .tag { display: inline-block; font-size: 12px; font-weight: 600; padding: 1px 8px; border-radius: 999px;
+         white-space: nowrap; }
+  .t-reg { background: var(--ok-soft); color: var(--ok); }
+  .t-amd { background: var(--warn-soft); color: var(--warn); }
+  .t-del { background: var(--bad-soft); color: var(--bad); }
+  .t-res { background: var(--info-soft); color: var(--info); }
+
+  /* CRUD vs ES */
+  .versus { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin: 18px 0; }
+  @media (max-width: 720px) { .versus { grid-template-columns: 1fr; } }
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; }
+  .card h4 { margin: 0 0 10px; font-size: 15px; }
+  .row { display: flex; gap: 10px; align-items: baseline; padding: 6px 0; border-bottom: 1px dashed var(--border);
+         font-size: 14px; }
+  .row:last-child { border-bottom: 0; }
+  .row .k { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; color: var(--muted); min-width: 62px; }
+  .gone { text-decoration: line-through; color: var(--muted); }
+  .verdict { margin-top: 10px; font-size: 13.5px; font-weight: 600; }
+  .verdict.bad { color: var(--bad); } .verdict.ok { color: var(--ok); }
+
+  /* Timeline */
+  .timeline { position: relative; margin: 20px 0 8px; padding-left: 28px; }
+  .timeline::before { content: ""; position: absolute; left: 9px; top: 6px; bottom: 6px; width: 2px; background: var(--border); }
+  .ev { position: relative; background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+        padding: 12px 16px; margin-bottom: 14px; }
+  .ev::before { content: ""; position: absolute; left: -25px; top: 16px; width: 12px; height: 12px; border-radius: 50%;
+                background: var(--surface); border: 3px solid var(--accent); }
+  .ev.reg::before { border-color: var(--ok); } .ev.amd::before { border-color: var(--warn); }
+  .ev.del::before { border-color: var(--bad); }
+  .ev-head { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; font-size: 14px; }
+  .ev-head .v { font-weight: 700; }
+  .ev-head .meta { color: var(--muted); font-size: 13px; }
+  .ev-reason { font-size: 13.5px; margin-top: 6px; color: var(--muted); }
+  .ev-reason b { color: var(--text); font-weight: 600; }
+  .state { margin-top: 8px; font-size: 13.5px; }
+  .changes { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; }
+  .chg { font: 12.5px/1.4 ui-monospace, Consolas, monospace; background: var(--surface-2); border: 1px solid var(--border);
+         border-radius: 6px; padding: 3px 8px; }
+  .chg .from { color: var(--bad); } .chg .to { color: var(--ok); font-weight: 600; }
+
+  /* Steps */
+  .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 16px 0; }
+  @media (max-width: 760px) { .steps { grid-template-columns: 1fr; } }
+  .step { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+  .step .n { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%;
+             background: var(--accent); color: var(--bg); font-weight: 700; font-size: 13px; margin-bottom: 6px; }
+  .step h4 { margin: 2px 0 4px; font-size: 15px; }
+  .step p { margin: 0; font-size: 14px; color: var(--muted); }
+
+  /* Flow */
+  .flow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 14px 0; font-size: 14px; }
+  .flow .box { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 7px 12px; }
+  .flow .box small { display: block; color: var(--muted); font-size: 12px; font-family: ui-monospace, Consolas, monospace; }
+  .flow .arrow { color: var(--muted); }
+  .flow .box.store { border-color: var(--accent); background: var(--accent-soft); }
+
+  .qa td:first-child { font-weight: 600; }
+
+  /* MySQL + MongoDB */
+  .db { display: inline-block; font-size: 12px; font-weight: 700; padding: 1px 8px; border-radius: 6px; white-space: nowrap; }
+  .db-mysql { background: #e6f0f7; color: #00618a; }
+  .db-mongo { background: #e3f4ea; color: #1f7a4d; }
+  @media (prefers-color-scheme: dark) { .db-mysql { background: #12303f; color: #7cc7ea; } .db-mongo { background: #173326; color: #6fd3a0; } }
+  .arch { display: flex; flex-wrap: wrap; align-items: stretch; gap: 8px; margin: 16px 0 8px; }
+  .arch-node { flex: 1 1 120px; background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px;
+               font-weight: 600; font-size: 14px; display: grid; align-content: center; text-align: center; }
+  .arch-node small { display: block; font-weight: 400; color: var(--muted); font-size: 12px; margin-top: 2px; }
+  .arch-node.mongo { border: 2px solid #1f7a4d; background: var(--ok-soft); }
+  .arch-node.mysql { border: 2px solid #00618a; background: #e6f0f7; }
+  @media (prefers-color-scheme: dark) { .arch-node.mongo { border-color: #6fd3a0; } .arch-node.mysql { border-color: #7cc7ea; background: #12303f; } }
+  .arch-arrow { display: grid; place-items: center; color: var(--muted); font-size: 18px; }
+  .arch-reads { display: flex; flex-wrap: wrap; gap: 8px 24px; font-size: 14px; color: var(--muted); margin-bottom: 12px; }
+  .callout.bad { border-color: var(--bad); background: var(--bad-soft); }
+  footer { margin-top: 64px; color: var(--muted); font-size: 13px; border-top: 1px solid var(--border); padding-top: 16px; }
+</style>
+</head>
+<body>
+<div class="layout">
+<nav>
+  <div class="brand">Marraia.EventSourcing · Conceitos</div>
+  <ol>
+    <li><a href="#s1">1. O problema: o que um sistema comum esquece</a></li>
+    <li><a href="#s2">2. A ideia: guardar o que aconteceu, não só como ficou</a></li>
+    <li><a href="#s3">3. Event Sourcing: os eventos são a verdade</a></li>
+    <li><a href="#s4">4. Histórico de eventos: a tabela continua sendo a verdade</a></li>
+    <li><a href="#s5">5. O mesmo exemplo nos três jeitos</a></li>
+    <li><a href="#s6">6. Lado a lado</a></li>
+    <li><a href="#s7">7. Como escolher</a></li>
+    <li><a href="#s8">8. Dúvidas comuns</a></li>
+    <li><a href="#s9">9. Glossário</a></li>
+  </ol>
+</nav>
+<main>
+  <h1>Conceitos: Event Sourcing e Histórico de eventos</h1>
+<div class="callout"><p>Leia isto antes do <a href="como-usar.html">guia de uso</a>. Não precisa saber nada de Event Sourcing: o texto parte de um sistema comum (CRUD) e mostra, com o mesmo exemplo, o que muda em cada um dos dois modos da biblioteca.</p></div>
+<h2 id="s1">1. O problema: o que um sistema comum esquece</h2>
+<p>Quase todo sistema guarda <strong>só o estado atual</strong> de cada registro. Veja um pagamento ao longo de um dia:</p>
+<table>
+<tr><th>Hora</th><th>O que aconteceu</th><th>O que fica na tabela <code>payments</code></th></tr>
+<tr><td>09:00</td><td>Maria inclui um pagamento de R$ 100,00</td><td><code>amount = 100.00</code></td></tr>
+<tr><td>10:30</td><td>Maria corrige para R$ 120,00 ("valor errado na nota")</td><td><code>amount = 120.00</code></td></tr>
+<tr><td>15:00</td><td>João exclui o pagamento ("lançado em duplicidade")</td><td><em>(a linha não existe mais)</em></td></tr>
+</table>
+<p>No fim do dia, o banco não sabe responder:</p>
+<ul>
+<li>quanto o pagamento valia antes da correção;</li>
+<li>quem corrigiu, quando e por quê;</li>
+<li>que o pagamento existiu e foi excluído, por quem e por quê.</li>
+</ul>
+<p>O <code>UPDATE</code> <strong>sobrescreve</strong> e o <code>DELETE</code> <strong>apaga</strong>. A informação não está escondida: ela deixou de existir.</p>
+<h2 id="s2">2. A ideia: guardar o que aconteceu, não só como ficou</h2>
+<p>Pense num <strong>extrato bancário</strong>. O banco não guarda só "saldo: R$ 350,00". Ele guarda cada lançamento, e o saldo é a soma deles. Se alguém perguntar "por que o saldo é esse?", o extrato responde. Um lançamento errado nunca é apagado: entra um <strong>estorno</strong>, que é outro lançamento.</p>
+<p>Um <strong>evento</strong> é isso: um fato de negócio que já aconteceu, escrito no passado, com quem, quando e por quê.</p>
+<pre><code>v1  PagamentoIncluído    R$ 100,00              por maria   09:00
+v2  PagamentoCorrigido   R$ 120,00              por maria   10:30   motivo: "valor errado na nota"
+v3  PagamentoExcluído                           por joao    15:00   motivo: "lançado em duplicidade"</code></pre>
+<p>Três características de um evento:</p>
+<ul>
+<li><strong>É imutável e só se acrescenta</strong> (<em>append-only</em>): ninguém altera ou apaga um evento já gravado.</li>
+<li><strong>Tem uma versão</strong> dentro do registro (v1, v2, v3). É isso que permite saber a ordem e detectar que duas pessoas tentaram alterar a mesma versão ao mesmo tempo.</li>
+<li><strong>Tem intenção de negócio</strong>: <code>PagamentoCorrigido</code> com motivo diz muito mais que "a coluna amount mudou".</li>
+</ul>
+<p>A pergunta que separa os dois modos da biblioteca é uma só:</p>
+<div class="callout"><p><strong>Quem é a fonte da verdade do estado atual: os eventos ou a tabela?</strong></p></div>
+<h2 id="s3">3. Event Sourcing: os eventos são a verdade</h2>
+<p>Em <strong>Event Sourcing</strong>, não existe uma tabela com o estado atual do pagamento. Existe só a lista de eventos. Para saber como o pagamento está agora, a biblioteca <strong>lê os eventos e os aplica em ordem</strong>, um por um (isso se chama <em>reconstruir</em> ou <em>reidratar</em>):</p>
+<pre><code>começa vazio
++ PagamentoIncluído(100)   → valor 100, ativo
++ PagamentoCorrigido(120)  → valor 120, ativo
++ PagamentoExcluído        → valor 120, excluído
+= estado atual</code></pre>
+<p>As peças, com os nomes que você vai ver no código:</p>
+<table>
+<tr><th>Conceito</th><th>O que é</th><th>Na biblioteca</th></tr>
+<tr><td><strong>Evento</strong></td><td>o fato, com os dados necessários para reconstruir o estado</td><td>um <code>record</code> com <code>[EventType("payment-amended")]</code></td></tr>
+<tr><td><strong>Agregado</strong></td><td>a classe que recebe um <strong>comando</strong>, valida as regras e, se estiver tudo certo, gera o evento</td><td><code>AggregateRoot&lt;TKey&gt;</code>: o comando chama <code>Raise(evento)</code> e o <code>When(evento)</code> só aplica</td></tr>
+<tr><td><strong>Stream</strong></td><td>a sequência de eventos de <strong>um</strong> registro (um pagamento, um pedido)</td><td><code>stream_type</code> + <code>stream_id</code> em <code>es_events</code></td></tr>
+<tr><td><strong>Repositório</strong></td><td>carrega o agregado a partir dos eventos e grava os eventos novos, conferindo a versão</td><td><code>IAggregateRepository&lt;TAggregate, TKey&gt;</code></td></tr>
+<tr><td><strong>Projeção</strong></td><td>uma tabela de leitura <strong>derivada</strong> dos eventos, para listar e filtrar rápido</td><td><code>IRelationalInlineProjection&lt;T&gt;</code>; pode ser apagada e reconstruída</td></tr>
+</table>
+<p>O que isso dá:</p>
+<ul>
+<li><strong>O histórico não pode divergir do estado</strong>, porque o estado é calculado a partir dele.</li>
+<li><strong>Viagem no tempo de graça</strong>: "como estava na versão 2?" é só parar de aplicar eventos na v2.</li>
+<li><strong>Regras num lugar só</strong> (o agregado), e nenhuma mudança acontece sem passar por elas.</li>
+<li><strong>Novas visões do passado</strong>: uma projeção criada hoje pode ser preenchida com todos os eventos antigos.</li>
+</ul>
+<p>O que isso custa:</p>
+<ul>
+<li><strong>Outra forma de modelar.</strong> Você pensa em comandos e eventos, não em <code>UPDATE</code>. Exige prática.</li>
+<li><strong>Nada de corrigir com <code>UPDATE</code> no banco.</strong> Um erro se corrige com outro evento (como o estorno).</li>
+<li><strong>Eventos são para sempre</strong>, então mudar o formato de um evento exige cuidado (versionamento).</li>
+<li><strong>Só a aplicação grava.</strong> Um processo que escreve direto numa tabela não faz sentido aqui: não há tabela de estado.</li>
+<li><strong>Listar e filtrar</strong> dependem de projeções, porque consultar eventos diretamente não é eficiente.</li>
+</ul>
+<h2 id="s4">4. Histórico de eventos: a tabela continua sendo a verdade</h2>
+<p>Muitos sistemas <strong>já têm</strong> a tabela <code>payments</code>, e outros processos (relatórios, integrações, rotinas noturnas) leem e gravam nela. Trocar essa tabela por eventos seria uma mudança enorme. O modo <strong>Histórico de eventos</strong> resolve o problema da seção 1 sem mexer nisso:</p>
+<ul>
+<li>a tabela <code>payments</code> <strong>continua igual</strong>, com o seu repositório, o seu <code>UPDATE</code> e o seu <code>DELETE</code>;</li>
+<li>em cada operação, o sistema também grava um <strong>evento</strong> ao lado, <strong>na mesma transação</strong> (<code>RecordAsync</code>);</li>
+<li>o evento guarda a intenção (tipo, quem, quando, motivo) <strong>e uma cópia da linha</strong> como ficou depois da mudança.</li>
+</ul>
+<pre><code>using var uow = unitOfWork.BeginTransaction();
+await payments.UpdateAsync(id, 120m);                                  // como sempre
+await journal.RecordAsync(id, new PaymentAmended("valor errado na nota"));  // a linha a mais
+uow.Commit();                                                          // os dois, ou nenhum</code></pre>
+<p>A biblioteca também cobre o que acontece <strong>fora</strong> do sistema: se um processo legado alterar <code>payments</code> direto no banco, ela percebe (reconciliação) e registra um evento "alterado fora do sistema". Assim o histórico não fica com buracos, mesmo sem trigger.</p>
+<p><strong>Isso não é Event Sourcing</strong>, e tudo bem. O nome técnico é <em>event journal</em>: um histórico de eventos de domínio ao lado do estado. Você ganha a resposta a todas as perguntas da seção 1, mas a tabela, e não os eventos, decide como o pagamento está agora.</p>
+<h2 id="s5">5. O mesmo exemplo nos três jeitos</h2>
+<p>O dia da seção 1 (inclui R$ 100, corrige para R$ 120, exclui), e o que fica gravado no fim:</p>
+<table>
+<tr><th></th><th>CRUD comum</th><th>Histórico de eventos</th><th>Event Sourcing</th></tr>
+<tr><td>Tabela <code>payments</code></td><td><em>(vazia: foi apagada)</em></td><td>*(vazia: o <code>DELETE</code> físico continua)*</td><td><strong>não existe</strong></td></tr>
+<tr><td><code>es_events</code></td><td>não existe</td><td>v1 incluído (cópia: 100), v2 corrigido + motivo (cópia: 120), v3 excluído + motivo</td><td>v1 incluído (100), v2 corrigido (120) + motivo, v3 excluído + motivo</td></tr>
+<tr><td>O que o evento carrega</td><td>—</td><td>intenção <strong>+ cópia da linha</strong></td><td><strong>só o fato</strong> (os dados para reconstruir)</td></tr>
+<tr><td>Estado atual vem de</td><td>a tabela</td><td>a tabela</td><td>os eventos (reaplicados)</td></tr>
+<tr><td>Valor antes da correção</td><td>perdido</td><td>v1 do histórico</td><td>reaplicar até a v1</td></tr>
+<tr><td>Quem excluiu e por quê</td><td>perdido</td><td>v3 do histórico</td><td>v3 do histórico</td></tr>
+<tr><td>Restaurar o excluído</td><td>impossível</td><td>recria a linha a partir da cópia</td><td>grava um evento "restaurado"</td></tr>
+<tr><td>Alguém faz <code>UPDATE</code> direto no banco</td><td>ninguém fica sabendo</td><td>detectado: "fora do sistema"</td><td>não se aplica: não há tabela</td></tr>
+</table>
+<p><strong>Para quem consulta o histórico, os dois modos se comportam igual</strong>: histórico com diff, viagem no tempo, comparação entre versões, auditoria por cliente e lista de excluídos vêm do mesmo <code>IEventHistory&lt;TState, TKey&gt;</code>.</p>
+<h2 id="s6">6. Lado a lado</h2>
+<table>
+<tr><th></th><th><strong>Histórico de eventos</strong></th><th><strong>Event Sourcing</strong></th></tr>
+<tr><td>Fonte da verdade do estado</td><td>a tabela</td><td>os eventos</td></tr>
+<tr><td>Fonte da verdade do histórico</td><td>os eventos</td><td>os eventos</td></tr>
+<tr><td>Quando usar</td><td>a tabela <strong>já existe</strong> e outros processos dependem dela</td><td>entidade <strong>nova</strong>, ou que só a aplicação grava</td></tr>
+<tr><td>O que muda no seu código</td><td>uma linha (<code>RecordAsync</code>) em cada comando</td><td>o modelo: comandos num agregado, sem <code>UPDATE</code></td></tr>
+<tr><td>Regras de negócio</td><td>onde já estão (handlers, serviços)</td><td>no agregado</td></tr>
+<tr><td>Gravações por fora do sistema</td><td>detectadas e registradas</td><td>não existem</td></tr>
+<tr><td>Risco principal</td><td>esquecer o <code>RecordAsync</code> (a reconciliação pega, mas sem motivo)</td><td>modelar mal os eventos (eles são para sempre)</td></tr>
+<tr><td>Registro na biblioteca</td><td><code>AddEventJournal&lt;TState, TKey&gt;(...)</code></td><td><code>AddEventSourced&lt;TAggregate, TKey&gt;(...)</code></td></tr>
+<tr><td>Exemplo na POC</td><td>pagamentos e faturas</td><td>pedidos</td></tr>
+</table>
+<p>Os dois podem <strong>conviver na mesma aplicação</strong>, cada entidade no seu modo, gravando nas mesmas tabelas <code>es_*</code>. E uma entidade pode começar no Histórico de eventos e, quando o legado deixar de gravar na tabela, passar a Event Sourcing <strong>sem perder os eventos já gravados</strong>.</p>
+<h2 id="s7">7. Como escolher</h2>
+<pre><code>A entidade já existe numa tabela que outros processos leem ou gravam?
+├── sim → Histórico de eventos
+│         (mantém tabela, repositório e processos; ganha o histórico completo)
+└── não → as regras de negócio são ricas, e o "porquê" de cada mudança importa?
+          ├── sim → Event Sourcing
+          └── não → talvez nenhum dos dois: um CRUD com uma tabela de auditoria simples pode bastar</code></pre>
+<p><strong>Quando não usar nenhum:</strong> cadastros simples, sem regra e sem necessidade de saber o passado (uma tabela de configuração, uma lista de UFs). A biblioteca resolve "o que aconteceu e por quê"; se ninguém vai perguntar isso, ela só acrescenta peças.</p>
+<h2 id="s8">8. Dúvidas comuns</h2>
+<p><strong>Event Sourcing é só guardar um log?</strong> Não. Um log é uma cópia do que aconteceu, ao lado do dado, e pode divergir dele. Em Event Sourcing os eventos <strong>são</strong> o dado. O modo Histórico de eventos fica no meio: é um log com intenção de negócio, gravado na mesma transação.</p>
+<p><strong>É o mesmo que CDC, trigger ou tabela de auditoria?</strong> Não. Esses mecanismos registram que <strong>uma coluna mudou</strong>, sem saber o porquê, e quem aparece é o usuário do banco. Um evento registra <strong>o que o negócio fez</strong> ("pagamento corrigido, motivo X, pela maria"). A biblioteca usa uma comparação de linhas (reconciliação) só para não perder o que o legado grava por fora.</p>
+<p><strong>Preciso de Kafka, RabbitMQ ou um banco especial?</strong> Não. Os eventos ficam em tabelas comuns do MySQL (<code>es_events</code>, <code>es_streams</code>), no mesmo banco ou em outro. Publicar eventos para outros sistemas é outra necessidade, que pode vir depois.</p>
+<p><strong>E se um evento foi gravado errado?</strong> Não se apaga nem se altera. Grava-se outro evento que corrige (como um estorno). O histórico mostra o erro e a correção, que é exatamente o que uma auditoria quer ver.</p>
+<p><strong>Reaplicar todos os eventos não fica lento?</strong> Para a maioria das entidades, que têm dezenas de eventos, não. Para listar e filtrar, use projeções. Entidades com milhares de eventos podem precisar de <em>snapshots</em> (uma foto do estado de tempos em tempos), que ainda não estão na biblioteca.</p>
+<p><strong>E dados pessoais (LGPD), se os eventos são para sempre?</strong> É um ponto de projeto. A biblioteca está preparada para criptografar campos pessoais com uma chave por titular: apagar a chave torna esses campos ilegíveis sem apagar os eventos (planejado para a v1).</p>
+<h2 id="s9">9. Glossário</h2>
+<table>
+<tr><th>Termo</th><th>Significado</th></tr>
+<tr><td><strong>Evento</strong></td><td>fato de negócio que já aconteceu, imutável, no passado (<code>PaymentAmended</code>)</td></tr>
+<tr><td><strong>Comando</strong></td><td>pedido para fazer algo, que pode ser recusado (<code>CorrigirPagamento</code>)</td></tr>
+<tr><td><strong>Stream</strong></td><td>todos os eventos de um registro, em ordem de versão</td></tr>
+<tr><td><strong>Versão</strong></td><td>posição do evento no stream; usada para detectar conflito (resposta 409)</td></tr>
+<tr><td><strong>Agregado</strong></td><td>classe que valida comandos e gera eventos (Event Sourcing)</td></tr>
+<tr><td><strong>Reidratar / reconstruir</strong></td><td>recriar o estado aplicando os eventos em ordem</td></tr>
+<tr><td><strong>Projeção</strong></td><td>tabela de leitura calculada a partir dos eventos; pode ser refeita</td></tr>
+<tr><td><strong>Journal (Histórico de eventos)</strong></td><td>eventos gravados ao lado de uma tabela que continua sendo a fonte do estado</td></tr>
+<tr><td><strong>Cópia da linha</strong></td><td>o estado da linha guardado em cada evento do journal</td></tr>
+<tr><td><strong>Reconciliação</strong></td><td>comparação periódica que registra mudanças feitas direto na tabela</td></tr>
+<tr><td><strong>Outbox</strong></td><td>tabela de saída usada quando os eventos ficam em outro banco</td></tr>
+<tr><td><strong>Append-only</strong></td><td>só se acrescenta; nunca se altera nem se apaga</td></tr>
+</table>
+<p>---</p>
+<p>Próximo passo: o <a href="como-usar.html">guia de uso</a>, com o passo a passo de cada modo e o código.</p>
+  <footer>Versão Markdown: <code>conceitos.md</code></footer>
+</main>
+</div>
+</body>
+</html>
